@@ -64,6 +64,13 @@ jobs:
       # of the suite, and they ask a real libclang about real translation
       # units. Both platforms ship one with their developer tools; naming it
       # keeps the suite from quietly measuring less on one of them.
+      # The image's MSVC standard library refuses a Clang older than 22, and
+      # the LLVM the image ships can lag behind it, which fails every C++
+      # Semantic test on the library's own headers. Pinned so the next image
+      # update does not change what the suite compiles with.
+      - name: Install a Clang the MSVC standard library accepts (Windows)
+        if: runner.os == 'Windows'
+        run: choco upgrade llvm --version=22.1.8 --allow-downgrade -y --no-progress
       - name: Locate libclang (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
