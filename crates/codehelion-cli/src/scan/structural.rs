@@ -574,11 +574,7 @@ fn parse_one(
         Language::Cpp => codehelion_frontend_cpp::ir::CppStructuralFrontend.parse(&text),
     };
     let unaccounted_tokens = as_u64(ir.unaccounted_tokens());
-    let directory_key = source
-        .relative_path
-        .parent()
-        .map(path_key)
-        .unwrap_or_default();
+    let directory_key = source.relative_path.parent().map_or_default(path_key);
     FileOutcome::Done(Box::new(ParsedSource {
         meta: SourceMeta {
             relative_path: path_key(&source.relative_path),

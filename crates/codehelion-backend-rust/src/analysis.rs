@@ -395,8 +395,9 @@ fn analyze_crate(loaded: &Loaded, unit: &UnitRef) -> Outcome {
         .vfs
         .file_path(requested_id)
         .as_path()
-        .map(|path| codehelion_helper::ir::spell(Some(&loaded.root), Path::new(path.as_str())))
-        .unwrap_or_default();
+        .map_or_default(|path| {
+            codehelion_helper::ir::spell(Some(&loaded.root), Path::new(path.as_str()))
+        });
     let Some(krate) = crate_holding(db, &unit.unit, requested_id) else {
         return Outcome::unavailable(
             Unavailability::NoBuildInformation,
@@ -569,8 +570,7 @@ fn collect(
             }
             let name = konst
                 .name(db)
-                .map(|name| name.as_str().to_string())
-                .unwrap_or_default();
+                .map_or_default(|name| name.as_str().to_string());
             let index = types.intern(&konst.ty(db), db);
             ir.symbols.push(ResolvedSymbol {
                 id: path_of(&name, konst.module(db), db),

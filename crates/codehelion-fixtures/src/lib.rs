@@ -376,8 +376,7 @@ fn platform_arguments() -> Vec<String> {
         .chain(SDKS.iter().map(PathBuf::from))
         .find(|path| path.is_dir());
     sdk.and_then(|path| path.to_str().map(str::to_string))
-        .map(|path| vec!["-isysroot".to_string(), path])
-        .unwrap_or_default()
+        .map_or_default(|path| vec!["-isysroot".to_string(), path])
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), FixtureError> {

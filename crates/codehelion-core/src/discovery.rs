@@ -716,8 +716,7 @@ mod tests {
         assert!(report.compile_commands.is_none());
         let message = report
             .compile_commands_error
-            .map(|diagnostic| diagnostic.message)
-            .unwrap_or_default();
+            .map_or_default(|diagnostic| diagnostic.message);
         assert!(message.contains("not a regular file"), "{message}");
     }
 

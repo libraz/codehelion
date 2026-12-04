@@ -451,7 +451,7 @@ pub(in crate::artifact) fn parse_linker_map(text: &str) -> Vec<LinkerMapEntry> {
             .iter()
             .find_map(|field| linker_map_object_path(field));
         if let Some(object) = object {
-            current_object = Some(object.clone());
+            current_object = Some(object);
             if let (Some(section), Some(symbol)) = (
                 fields
                     .first()

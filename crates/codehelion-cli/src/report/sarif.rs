@@ -643,8 +643,7 @@ fn sibling_properties<'a>(group: &'a Group, siblings: &'a [GroupSiblings]) -> &'
     siblings
         .iter()
         .find(|entry| entry.group_fingerprint == group.fingerprint)
-        .map(|entry| entry.siblings.as_slice())
-        .unwrap_or_default()
+        .map_or_default(|entry| entry.siblings.as_slice())
 }
 
 pub(crate) mod uri;

@@ -382,8 +382,7 @@ pub fn read(repo_root: &Path, request: &HistoryRequest) -> Result<History, Histo
     let boundary: BTreeSet<gix::ObjectId> = repository
         .shallow_commits()
         .map_err(|error| HistoryError::Read(error.to_string()))?
-        .map(|commits| commits.iter().copied().collect())
-        .unwrap_or_default();
+        .map_or_default(|commits| commits.iter().copied().collect());
     let start = resolve(&repository, request.until.as_deref())?;
 
     // Newest first along first parents, up to the ceiling. The ceiling is

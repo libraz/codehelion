@@ -385,11 +385,7 @@ pub fn from_report_json_with_siblings(
                         .as_ref()
                         .and_then(|similarity| similarity.confidence_band.clone()),
                     actionable: put_forward(group),
-                    axes: group
-                        .similarity
-                        .as_ref()
-                        .map(Similarity::axes)
-                        .unwrap_or_default(),
+                    axes: group.similarity.as_ref().map_or_default(Similarity::axes),
                     width_family: group.width_family,
                     fragments: group
                         .members

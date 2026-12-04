@@ -192,10 +192,11 @@ pub const fn validate(request: SandboxRequest) -> Result<(), SandboxError> {
 pub fn enforce_current_process_memory_limit(max_memory_bytes: u64) -> Result<(), SandboxError> {
     use nix::sys::resource::{Resource, rlim_t, setrlimit};
 
-    let limit = rlim_t::try_from(max_memory_bytes).map_err(|error| {
+    // Infallible where `rlim_t` is 64-bit, so the error carries nothing to report.
+    let limit = rlim_t::try_from(max_memory_bytes).ok().ok_or_else(|| {
         SandboxError::MemoryLimitNotInstalled {
             bytes: max_memory_bytes,
-            reason: error.to_string(),
+            reason: "the ceiling does not fit this platform's rlim_t".to_owned(),
         }
     })?;
     setrlimit(Resource::RLIMIT_AS, limit, limit).map_err(|error| {

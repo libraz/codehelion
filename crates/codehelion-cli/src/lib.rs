@@ -91,7 +91,6 @@ impl std::error::Error for UsageError {}
 
 /// Process exit code for an error [`run`] returned: [`EXIT_USAGE`] when a
 /// [`UsageError`] is anywhere in its chain, `1` otherwise.
-#[must_use]
 pub fn error_exit_code(error: &anyhow::Error) -> ExitCode {
     if error.chain().any(<dyn std::error::Error>::is::<UsageError>) {
         ExitCode::from(EXIT_USAGE)
@@ -157,7 +156,6 @@ const fn analysis_hint(mode: Mode) -> &'static str {
 
 impl Outcome {
     /// Process exit code for this outcome.
-    #[must_use]
     pub fn exit_code(self) -> ExitCode {
         match self {
             Self::Success => ExitCode::SUCCESS,

@@ -1139,14 +1139,13 @@ pub(crate) mod tests {
         ir.symbols
             .iter()
             .find(|symbol| symbol.name.as_deref() == Some(name))
-            .map(|symbol| {
+            .map_or_default(|symbol| {
                 symbol
                     .inline_stack
                     .iter()
                     .map(|frame| (frame.source.clone(), frame.line, frame.column))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     #[test]
@@ -1903,8 +1902,7 @@ pub(crate) mod tests {
             Ok::<_, gimli::Error>(
                 debug_section(file, id.name())
                     .and_then(|section| section.uncompressed_data().ok())
-                    .map(std::borrow::Cow::into_owned)
-                    .unwrap_or_default(),
+                    .map_or_default(std::borrow::Cow::into_owned),
             )
         })
         .expect("load debug sections");

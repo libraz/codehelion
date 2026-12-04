@@ -653,7 +653,7 @@ fn compressed_size_is_reported_by_every_command_in_every_format() {
         );
         match row.command {
             Command::Analyze | Command::Report => {
-                let mut extra = flags.clone();
+                let mut extra = flags;
                 extra.extend(["--format".to_owned(), row.format.to_owned()]);
                 let analyzed =
                     stdout_of(&run(root, &analyze_args(first_arg, database_arg, &extra)));

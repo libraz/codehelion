@@ -53,8 +53,7 @@ fn directory_partitions_are_sorted_and_opaque() {
             relative_path: relative_path.to_string(),
             directory_key: std::path::Path::new(relative_path)
                 .parent()
-                .map(crate::scan::path_key)
-                .unwrap_or_default(),
+                .map_or_default(crate::scan::path_key),
             language: Language::Rust,
             marker_lines: Vec::new(),
             lines: 1,

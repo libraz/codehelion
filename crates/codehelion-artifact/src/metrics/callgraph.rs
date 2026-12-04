@@ -759,8 +759,7 @@ impl<'a> CallGraph<'a> {
                         root: self.roots.contains(&symbol),
                         callers: callers
                             .remove(&symbol)
-                            .map(|callers| callers.into_iter().collect())
-                            .unwrap_or_default(),
+                            .map_or_default(|callers| callers.into_iter().collect()),
                     }
                 })
                 .collect(),

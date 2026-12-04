@@ -176,7 +176,7 @@ fn c_family_header_is_supported(
     declarator: Node<'_>,
     function_declarator: Node<'_>,
 ) -> bool {
-    if has_unsupported_header(&return_type)
+    !(has_unsupported_header(&return_type)
         || has_unsupported_header(&declarator)
         || contains_nested_function_declarator(function_declarator)
         || contains_requires_parameter_binding(function_declarator)
@@ -189,11 +189,7 @@ fn c_family_header_is_supported(
             has_unsupported_header(&requires) || contains_requires_parameter_binding(requires)
         })
         || containing_template(node)
-            .is_some_and(|parameters| has_unsupported_declaration_attribute(parameters))
-    {
-        return false;
-    }
-    true
+            .is_some_and(|parameters| has_unsupported_declaration_attribute(parameters)))
 }
 
 /// Return a parameter's type and declarator modifiers, excluding its name and
@@ -382,7 +378,7 @@ fn return_type_signature(
             continue;
         }
         if child.kind() == "type_qualifier" {
-            let raw_qualifier = node_text(&child, source).map(str::trim).unwrap_or_default();
+            let raw_qualifier = node_text(&child, source).map_or_default(str::trim);
             if matches!(raw_qualifier, "const" | "volatile" | "restrict") {
                 push_signature_chunk(
                     &mut out,

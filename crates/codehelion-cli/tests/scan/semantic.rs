@@ -588,16 +588,13 @@ fn funnel_stage(report: &serde_json::Value, stage: &str) -> (u64, u64) {
     let passed = stage["passed"]
         .as_u64()
         .expect("a stage counts what passed");
-    let dropped = stage["dropped"]
-        .as_array()
-        .map(|drops| {
-            drops
-                .iter()
-                .filter(|drop| drop["cause"] == "bucket_member_cap")
-                .filter_map(|drop| drop["count"].as_u64())
-                .sum()
-        })
-        .unwrap_or_default();
+    let dropped = stage["dropped"].as_array().map_or_default(|drops| {
+        drops
+            .iter()
+            .filter(|drop| drop["cause"] == "bucket_member_cap")
+            .filter_map(|drop| drop["count"].as_u64())
+            .sum()
+    });
     (passed, dropped)
 }
 

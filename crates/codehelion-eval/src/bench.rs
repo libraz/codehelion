@@ -411,21 +411,18 @@ pub fn summarize(report: &serde_json::Value) -> String {
                 stage["stage"].as_str().unwrap_or("?"),
                 stage["passed"].as_u64().unwrap_or(0),
             );
-            let drops: Vec<String> = stage["dropped"]
-                .as_array()
-                .map(|drops| {
-                    drops
-                        .iter()
-                        .map(|drop| {
-                            format!(
-                                "{} {}",
-                                drop["cause"].as_str().unwrap_or("?"),
-                                drop["count"].as_u64().unwrap_or(0)
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let drops: Vec<String> = stage["dropped"].as_array().map_or_default(|drops| {
+                drops
+                    .iter()
+                    .map(|drop| {
+                        format!(
+                            "{} {}",
+                            drop["cause"].as_str().unwrap_or("?"),
+                            drop["count"].as_u64().unwrap_or(0)
+                        )
+                    })
+                    .collect()
+            });
             if !drops.is_empty() {
                 let _ = write!(out, "  (dropped: {})", drops.join(", "));
             }

@@ -140,8 +140,7 @@ impl Report {
                     .left
                     .unit
                     .as_deref()
-                    .map(|unit| format!(" ({unit})"))
-                    .unwrap_or_default(),
+                    .map_or_default(|unit| format!(" ({unit})")),
                 opts.decoration.between(),
                 near_miss.right.file,
                 near_miss.right.start_line,
@@ -149,8 +148,7 @@ impl Report {
                     .right
                     .unit
                     .as_deref()
-                    .map(|unit| format!(" ({unit})"))
-                    .unwrap_or_default(),
+                    .map_or_default(|unit| format!(" ({unit})")),
             )?;
         }
         if visible.len() > limit {

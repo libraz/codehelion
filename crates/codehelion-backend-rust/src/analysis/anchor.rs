@@ -123,8 +123,9 @@ pub(crate) fn source_range(
         .vfs
         .file_path(file_id)
         .as_path()
-        .map(|path| codehelion_helper::ir::spell(Some(&loaded.root), Path::new(path.as_str())))
-        .unwrap_or_default();
+        .map_or_default(|path| {
+            codehelion_helper::ir::spell(Some(&loaded.root), Path::new(path.as_str()))
+        });
     SourceRange {
         file: path,
         start_byte: u64::from(start),

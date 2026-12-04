@@ -423,8 +423,7 @@ fn already_described(
     let nested_peer = |side: usize, other: usize| {
         group_of
             .get(&side)
-            .map(|&index| groups.groups[index].members.as_slice())
-            .unwrap_or_default()
+            .map_or_default(|&index| groups.groups[index].members.as_slice())
             .iter()
             .any(|&peer| peer != other && encloses(&units[peer], &units[other]))
     };

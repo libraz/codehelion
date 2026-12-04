@@ -38,8 +38,7 @@ fn variants(fixture: &str) -> Vec<(BuildVariant, String)> {
             );
             let name = Path::new(&entry.file)
                 .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|name| name.to_string_lossy().into_owned());
             (variant, name)
         })
         .collect()
