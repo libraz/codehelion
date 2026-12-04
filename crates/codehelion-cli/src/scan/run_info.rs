@@ -282,11 +282,14 @@ pub(crate) fn spelled_for_a_command(path: &Path) -> String {
 
 /// `text` as one argument to a POSIX shell: unchanged when no character in it
 /// means anything to the shell, single-quoted otherwise.
+///
+/// On Windows a backslash is the path separator and escapes nothing in its
+/// shells, so a plain Windows path is printed as it is.
 pub(crate) fn quoted_for_a_shell(text: &str) -> String {
     let plain = !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c) || (cfg!(windows) && c == '\\')
+        });
     if plain {
         text.to_owned()
     } else {
@@ -441,6 +444,19 @@ mod tests {
             "{flags}"
         );
         assert_eq!(quoted_for_a_shell(paths[3]), paths[3]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_windows_path_is_printed_unquoted() {
+        use super::quoted_for_a_shell;
+
+        let path = r"C:\Users\runner\AppData\Local\Temp\audit-v7.db";
+        assert_eq!(quoted_for_a_shell(path), path);
+        assert_eq!(
+            quoted_for_a_shell(r"C:\with space\audit.db"),
+            r"'C:\with space\audit.db'"
+        );
     }
 
     #[test]
