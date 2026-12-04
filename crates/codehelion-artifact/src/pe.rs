@@ -482,8 +482,13 @@ pub(crate) fn under_test() -> crate::FormatUnderTest {
 }
 
 #[cfg(test)]
+mod pdb_fixture;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::pdb_fixture::{Module, pdb, pe_image};
 
     use super::*;
     use object::write::{Object as WriteObject, StandardSection, Symbol, SymbolSection};
@@ -872,5 +877,67 @@ mod tests {
             .expect("fixture carries its instruction bytes");
         bytes[position] = 0x50;
         bytes
+    }
+
+    /// Parse the fixture image against a PDB made of `modules`.
+    fn parse_with_modules(modules: &[Module]) -> ArtifactIr {
+        PeCoffBackend
+            .parse_with_pdb(&pe_image(), Some(&pdb(modules)))
+            .expect("an identified PDB never fails the image parse")
+    }
+
+    fn line_sources(ir: &ArtifactIr) -> Vec<(String, Option<u32>)> {
+        ir.symbols
+            .iter()
+            .flat_map(|symbol| &symbol.inline_stack)
+            .map(|frame| (frame.source.clone(), frame.line))
+            .collect()
+    }
+
+    #[test]
+    fn a_readable_pdb_attaches_its_rows_without_the_unreadable_flag() {
+        let ir = parse_with_modules(&[Module::Line(7)]);
+
+        assert!(!ir.capabilities.debug_info_unreadable, "{ir:#?}");
+        assert_eq!(line_sources(&ir), [("a.c".to_owned(), Some(7))]);
+    }
+
+    /// After the identity check, a bad module keeps the symbols and the rows read so far.
+    #[test]
+    fn an_unreadable_module_keeps_symbols_and_earlier_rows_and_sets_the_flag() {
+        for faults in [Module::CorruptLines, Module::MissingStream] {
+            let ir = parse_with_modules(&[Module::Line(7), faults]);
+
+            assert_eq!(ir.symbols.len(), 1, "{ir:#?}");
+            assert!(ir.capabilities.symbols);
+            assert!(ir.capabilities.debug_info_unreadable, "{ir:#?}");
+            assert_eq!(line_sources(&ir), [("a.c".to_owned(), Some(7))]);
+            assert_eq!(ir.source_mappings.len(), 1);
+        }
+    }
+
+    /// A fault in the first module does not stop the modules after it from being read.
+    #[test]
+    fn a_module_after_an_unreadable_one_is_still_read() {
+        let ir = parse_with_modules(&[Module::CorruptLines, Module::Line(9)]);
+
+        assert!(ir.capabilities.debug_info_unreadable, "{ir:#?}");
+        assert_eq!(line_sources(&ir), [("a.c".to_owned(), Some(9))]);
+    }
+
+    #[test]
+    fn a_pdb_of_another_build_is_rejected_rather_than_flagged() {
+        let mut bytes = pdb(&[Module::Line(7)]);
+        let guid = pdb_fixture::GUID;
+        let at = bytes
+            .windows(guid.len())
+            .position(|window| window == guid)
+            .expect("the GUID is stored in the info stream");
+        bytes[at] ^= 0xff;
+
+        let error = PeCoffBackend
+            .parse_with_pdb(&pe_image(), Some(&bytes))
+            .expect_err("a mismatched PDB is not evidence");
+        assert!(error.to_string().contains("does not match"), "{error}");
     }
 }
