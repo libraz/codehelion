@@ -77,7 +77,7 @@ use crate::artifact::{
 /// A database recorded under another one is rejected rather than migrated.
 /// The audit database holds derived scan state, so re-running the scan on a
 /// fresh path reproduces it without mutating the incompatible file.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Full current local database layout. Existing incompatible databases are
 /// not transformed; create a fresh database when this contract changes.
@@ -1103,9 +1103,8 @@ type SchemaObject = (String, String, String);
 /// Refuse a database holding any schema object the baseline does not create.
 ///
 /// Objects are compared by type, name and owning table rather than by their
-/// SQL text: a vocabulary slot's word list grows with its producing type
-/// without a version change, so the text of a compatible table can differ
-/// from this build's. A trigger or view is never this build's, and a table
+/// SQL text, which carries generated vocabulary lists rather than anything
+/// the baseline identifies a table by. A trigger or view is never this build's, and a table
 /// is refused when `SQLite` lists it as anything but an ordinary table.
 fn ensure_own_schema(conn: &Connection) -> Result<(), StoreError> {
     let own = own_objects()?;

@@ -637,7 +637,7 @@ fn a_refused_unit_does_not_cost_a_restart_and_the_rest_go_on() {
     let mut supervisor = supervisor("declines-analysis", 3);
     assert_eq!(
         supervisor.analyze(&unit("src/first.rs"), &[Capability::Types]),
-        Analysis::Missing(Unavailability::UnreadableSchema)
+        Analysis::Missing(Unavailability::HelperRefused)
     );
     let said = supervisor.take_diagnostics();
     assert!(
@@ -646,7 +646,7 @@ fn a_refused_unit_does_not_cost_a_restart_and_the_rest_go_on() {
     );
     assert_eq!(
         supervisor.analyze(&unit("src/second.rs"), &[Capability::Types]),
-        Analysis::Missing(Unavailability::UnreadableSchema)
+        Analysis::Missing(Unavailability::HelperRefused)
     );
     assert_eq!(
         supervisor.restarts(),
@@ -796,6 +796,7 @@ fn every_reason_a_unit_has_no_ir_says_whether_a_retry_could_change_it() {
             | Unavailability::NoBuildInformation
             | Unavailability::ToolchainMismatch
             | Unavailability::UnreadableSchema
+            | Unavailability::HelperRefused
             | Unavailability::ResponseTooLarge
             | Unavailability::RestartBudgetExhausted
             | Unavailability::NotSupported => false,

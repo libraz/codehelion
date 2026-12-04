@@ -819,6 +819,8 @@ pub enum Unavailability {
     HelperDied,
     /// The helper answered, but not in a schema this build reads.
     UnreadableSchema,
+    /// The helper received the request and answered that it could not handle it.
+    HelperRefused,
     /// The helper produced an IR response over the protocol frame ceiling.
     ResponseTooLarge,
     /// Consecutive helper crashes exhausted the restart budget for this run.
@@ -834,7 +836,7 @@ impl Unavailability {
     /// vocabulary from this list rather than restating it, so a reason cannot
     /// exist in one place and be rejected in the other. A new variant belongs
     /// here as well as in [`Self::name`], which the compiler already requires.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RequiresExecution,
         Self::MetadataUnavailable,
         Self::NoBuildInformation,
@@ -842,6 +844,7 @@ impl Unavailability {
         Self::HelperTimedOut,
         Self::HelperDied,
         Self::UnreadableSchema,
+        Self::HelperRefused,
         Self::ResponseTooLarge,
         Self::RestartBudgetExhausted,
         Self::NotSupported,
@@ -861,9 +864,10 @@ impl Unavailability {
             Self::HelperTimedOut => 4,
             Self::HelperDied => 5,
             Self::UnreadableSchema => 6,
-            Self::ResponseTooLarge => 7,
-            Self::RestartBudgetExhausted => 8,
-            Self::NotSupported => 9,
+            Self::HelperRefused => 7,
+            Self::ResponseTooLarge => 8,
+            Self::RestartBudgetExhausted => 9,
+            Self::NotSupported => 10,
         }
     }
 
@@ -888,6 +892,7 @@ impl Unavailability {
             Self::HelperTimedOut => "helper_timed_out",
             Self::HelperDied => "helper_died",
             Self::UnreadableSchema => "unreadable_schema",
+            Self::HelperRefused => "helper_refused",
             Self::ResponseTooLarge => "response_too_large",
             Self::RestartBudgetExhausted => "restart_budget_exhausted",
             Self::NotSupported => "not_supported",
@@ -936,6 +941,7 @@ impl Unavailability {
             | Self::HelperTimedOut
             | Self::HelperDied
             | Self::UnreadableSchema
+            | Self::HelperRefused
             | Self::ResponseTooLarge
             | Self::RestartBudgetExhausted => true,
         }
@@ -1040,6 +1046,7 @@ mod tests {
             Unavailability::NoBuildInformation,
             Unavailability::ToolchainMismatch,
             Unavailability::UnreadableSchema,
+            Unavailability::HelperRefused,
             Unavailability::NotSupported,
         ] {
             assert!(!settled.worth_retrying(), "{settled:?}");

@@ -148,26 +148,34 @@ fn sibling_signature_unit_count_rejects_a_negative_count() {
 fn baseline_creation_records_the_version_this_build_writes() {
     let conn = seeded();
     assert_eq!(version(&conn).unwrap(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 /// A database recorded before this baseline is refused rather than read.
 ///
-/// This baseline added tables that such a database does not have, and nothing
-/// migrates one layout into the other. The recorded version is what turns that
-/// away at open time; without it, a report would reach a table its database was
-/// never created with, mid-read.
+/// The previous baseline generated its unit-reason column without
+/// `helper_refused`, so the first unit carrying that reason would take down
+/// the transaction writing it. The recorded version is what turns such a
+/// database away at open time instead.
 #[test]
 fn a_database_recorded_before_this_baseline_is_refused_rather_than_read() {
-    let conn = seeded();
+    let current = baseline_sql();
     // The previous layout, reproduced by removing exactly what this one added.
+    let previous = current.replace(", 'helper_refused'", "");
+    assert_ne!(previous, current, "the reason this baseline added is gone");
+    let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(
-        "DROP TABLE seam_run_entry;
-         DROP TABLE seam_run;",
+        "CREATE TABLE schema_meta (id INTEGER PRIMARY KEY CHECK (id = 1),
+                                   version INTEGER NOT NULL) STRICT;",
     )
     .unwrap();
-    conn.execute("UPDATE schema_meta SET version = ?1", [SCHEMA_VERSION - 1])
-        .unwrap();
+    conn.execute_batch(&previous).unwrap();
+    conn.execute(
+        "INSERT INTO schema_meta (id, version) VALUES (1, ?1)",
+        [SCHEMA_VERSION - 1],
+    )
+    .unwrap();
+    conn.execute_batch(SEED).unwrap();
 
     let error = validate_existing(&conn).unwrap_err();
     assert!(
@@ -175,9 +183,15 @@ fn a_database_recorded_before_this_baseline_is_refused_rather_than_read() {
         "{error:?}"
     );
     assert!(
-        conn.prepare("SELECT ordinal FROM seam_run_entry WHERE seam_run_id = ?1")
-            .is_err(),
-        "the previous layout answered a read only this baseline can answer"
+        conn.execute(
+            "INSERT INTO compiler_unit
+                 (scan_run_id, build_variant_id, unit_name, file_path, variant_key,
+                  unavailable_reason, has_cfg, effects_computed, data_flow_computed)
+             VALUES (1, 1, 'refused', 'src/lib.rs', 'v', 'helper_refused', 0, 0, 0)",
+            [],
+        )
+        .is_err(),
+        "the previous layout accepted a reason only this baseline can hold"
     );
 }
 

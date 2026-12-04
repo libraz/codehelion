@@ -107,7 +107,7 @@ pub(super) const fn unavailability(error: &HelperError) -> Unavailability {
         HelperError::NoCommonProtocol { .. }
         | HelperError::MissingRequiredCapability { .. }
         | HelperError::ProtocolMismatch { .. } => Unavailability::ToolchainMismatch,
-        HelperError::Refused { .. } => Unavailability::UnreadableSchema,
+        HelperError::Refused { .. } => Unavailability::HelperRefused,
         HelperError::RestartBudgetExhausted { .. } => Unavailability::RestartBudgetExhausted,
         HelperError::NotFound { .. }
         | HelperError::PoisonedAfterTimeout
@@ -158,6 +158,7 @@ mod tests {
             code: "unreadable_request".into(),
             message: "declined".into(),
         });
+        assert_eq!(reason, Unavailability::HelperRefused);
         assert!(reason.is_helper_failure(), "{reason:?}");
         assert!(!reason.worth_retrying(), "{reason:?}");
     }
