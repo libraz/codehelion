@@ -102,7 +102,8 @@ pub struct GuardArgs {
     /// would have to move with it.
     ///
     /// The lookup a person runs before editing. It reads the ledger alone: no
-    /// commit, no history, no repository.
+    /// commit, no history, no repository. Relative paths are read against
+    /// `--path`.
     #[arg(long, value_name = "PATH", num_args = 1..)]
     pub paths: Vec<String>,
     /// Exit non-zero when a seam was changed on one side only.

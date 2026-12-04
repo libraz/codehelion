@@ -24,11 +24,13 @@ pub(super) fn helper_limits(cfg: &Config, untrusted: bool) -> Limits {
 
 /// Containment requested for compiler helpers in this semantic run.
 ///
-/// Helpers read the tree's own files too, so every run hands them the file
-/// ceiling the scanner reads the same tree under. The untrusted profile also
-/// requires the core profile's subprocess ceiling; a platform that cannot apply
-/// it fails before any helper is launched rather than analysing an untrusted
-/// tree with an unenforced policy.
+/// Helpers read the compilation database, manifests and Cargo configuration
+/// themselves, so every run hands them the file ceiling the scanner reads the
+/// same tree under. Compiler-driven source and header reads are bounded only
+/// by the memory ceiling. The untrusted profile also requires the core
+/// profile's subprocess ceiling; a platform that cannot apply it fails before
+/// any helper is launched rather than analysing an untrusted tree with an
+/// unenforced policy.
 pub(super) fn semantic_sandbox(untrusted: bool, limits: &Limits) -> Result<SandboxRequest> {
     if !untrusted {
         return Ok(SandboxRequest::unrestricted().with_file_ceiling(limits.max_file_bytes));
@@ -357,7 +359,7 @@ pub(super) fn settled(
             ));
         }
         bail!(
-            "semantic mode needs a compiler helper that answers: {}",
+            "semantic mode needs a compiler helper that answers: {}; use --mode structural to analyse the tree without one",
             said.join("; ")
         );
     }
@@ -526,6 +528,30 @@ mod tests {
         match settled(outcomes) {
             Ok(_) => panic!("no helper is usable, so discovery must fail"),
             Err(error) => format!("{error:#}"),
+        }
+    }
+
+    /// Semantic mode never falls back on its own, so the refusal names the
+    /// mode that analyses the tree without a helper, whatever made each one
+    /// unusable.
+    #[test]
+    fn a_run_with_no_usable_helper_names_the_mode_that_needs_none() {
+        for outcomes in [
+            vec![
+                discovered(RUST_HELPER, None, None),
+                discovered(CLANG_HELPER, None, None),
+            ],
+            vec![
+                discovered(
+                    RUST_HELPER,
+                    None,
+                    Some(silent("/tool/codehelion-backend-rust", "speaks protocol 3")),
+                ),
+                discovered(CLANG_HELPER, None, None),
+            ],
+        ] {
+            let text = refusal(outcomes);
+            assert!(text.contains("--mode structural"), "{text}");
         }
     }
 

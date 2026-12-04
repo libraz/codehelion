@@ -40,7 +40,8 @@ pub struct ScanArgs {
     pub follow_links: bool,
     /// Use this compilation database instead of automatically selecting one.
     ///
-    /// Relative paths are resolved from the scan root.
+    /// Relative paths are resolved from the scan root. Only `--mode semantic`
+    /// reads a compilation database.
     #[arg(long, value_name = "PATH")]
     pub compile_commands: Option<PathBuf>,
     /// Frontend read-and-lex worker threads (default: automatic).

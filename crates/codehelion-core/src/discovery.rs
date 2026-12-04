@@ -241,7 +241,7 @@ pub fn discover(root: &Path, config: &DiscoveryConfig) -> Result<DiscoveryReport
     // policy is the answer where there is one; detection only fills the gap.
     let loaded = read_candidates(walked.candidates, config.max_file_bytes, &mut skipped);
     let header_language = header_vote(config.header_policy, header_evidence, &loaded);
-    let layout = CargoLayout::from_manifests(&manifests);
+    let layout = CargoLayout::from_manifests(&manifests, config.max_file_bytes);
     let compile_commands_path = config.compile_commands.as_ref().map_or_else(
         || select_compile_commands(&root, compile_candidates),
         |path| Some(resolve_compile_commands_path(&root, path)),
@@ -686,7 +686,10 @@ mod tests {
         let report = discover(&root, &config).unwrap();
 
         assert!(report.compile_commands.is_none());
-        assert_eq!(report.skipped.too_large, 1);
+        assert_eq!(
+            report.skipped.too_large, 0,
+            "metadata does not enter the count of sources left out of the comparison"
+        );
         assert_eq!(
             report
                 .compile_commands_error

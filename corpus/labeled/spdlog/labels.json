@@ -366,6 +366,326 @@
           "end_line": 186
         }
       ]
+    },
+    {
+      "id": "cp-022",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 70,
+          "end_line": 75
+        },
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 129,
+          "end_line": 134
+        }
+      ]
+    },
+    {
+      "id": "cp-023",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 84,
+          "end_line": 87
+        },
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 141,
+          "end_line": 144
+        }
+      ]
+    },
+    {
+      "id": "cp-024",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/logger.h",
+          "start_line": 192,
+          "end_line": 195
+        },
+        {
+          "file": "include/spdlog/logger.h",
+          "start_line": 351,
+          "end_line": 354
+        }
+      ]
+    },
+    {
+      "id": "cp-025",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/sinks/daily_file_sink.h",
+          "start_line": 114,
+          "end_line": 121
+        },
+        {
+          "file": "include/spdlog/sinks/hourly_file_sink.h",
+          "start_line": 88,
+          "end_line": 95
+        }
+      ]
+    },
+    {
+      "id": "cp-026",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 235,
+          "end_line": 243
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 875,
+          "end_line": 884
+        }
+      ]
+    },
+    {
+      "id": "cp-027",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/sinks/ansicolor_sink-inl.h",
+          "start_line": 44,
+          "end_line": 48
+        },
+        {
+          "file": "include/spdlog/sinks/wincolor_sink-inl.h",
+          "start_line": 56,
+          "end_line": 60
+        }
+      ]
+    },
+    {
+      "id": "cp-028-1-2",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 238,
+          "end_line": 242
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 504,
+          "end_line": 508
+        }
+      ]
+    },
+    {
+      "id": "cp-028-1-3",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 238,
+          "end_line": 242
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 877,
+          "end_line": 883
+        }
+      ]
+    },
+    {
+      "id": "cp-028-2-3",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 504,
+          "end_line": 508
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 877,
+          "end_line": 883
+        }
+      ]
+    },
+    {
+      "id": "cp-029-1-2",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 239,
+          "end_line": 243
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 467,
+          "end_line": 471
+        }
+      ]
+    },
+    {
+      "id": "cp-029-1-3",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 239,
+          "end_line": 243
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 878,
+          "end_line": 884
+        }
+      ]
+    },
+    {
+      "id": "cp-029-2-3",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 467,
+          "end_line": 471
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 878,
+          "end_line": 884
+        }
+      ]
+    },
+    {
+      "id": "cp-030-1-2",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 239,
+          "end_line": 242
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 467,
+          "end_line": 470
+        }
+      ]
+    },
+    {
+      "id": "cp-030-1-3",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 239,
+          "end_line": 242
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 505,
+          "end_line": 508
+        }
+      ]
+    },
+    {
+      "id": "cp-030-1-4",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 239,
+          "end_line": 242
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 878,
+          "end_line": 883
+        }
+      ]
+    },
+    {
+      "id": "cp-030-2-3",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 467,
+          "end_line": 470
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 505,
+          "end_line": 508
+        }
+      ]
+    },
+    {
+      "id": "cp-030-2-4",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 467,
+          "end_line": 470
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 878,
+          "end_line": 883
+        }
+      ]
+    },
+    {
+      "id": "cp-030-3-4",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 505,
+          "end_line": 508
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 878,
+          "end_line": 883
+        }
+      ]
+    },
+    {
+      "id": "cp-031",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 273,
+          "end_line": 276
+        },
+        {
+          "file": "include/spdlog/pattern_formatter-inl.h",
+          "start_line": 871,
+          "end_line": 875
+        }
+      ]
+    },
+    {
+      "id": "cp-032",
+      "type": "type-3",
+      "fragments": [
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 82,
+          "end_line": 90
+        },
+        {
+          "file": "include/spdlog/details/mpmc_blocking_q.h",
+          "start_line": 68,
+          "end_line": 79
+        }
+      ]
     }
   ],
   "non_clones": [
@@ -718,6 +1038,22 @@
           "file": "include/spdlog/details/registry-inl.h",
           "start_line": 113,
           "end_line": 116
+        }
+      ]
+    },
+    {
+      "id": "nc-023",
+      "reason": "mirrored-operation",
+      "fragments": [
+        {
+          "file": "include/spdlog/details/os-inl.h",
+          "start_line": 437,
+          "end_line": 463
+        },
+        {
+          "file": "include/spdlog/details/os-inl.h",
+          "start_line": 405,
+          "end_line": 435
         }
       ]
     }

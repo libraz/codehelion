@@ -175,7 +175,7 @@ fn a_type2_edit_produces_a_new_group_identity() {
 }
 
 #[test]
-fn type2_members_share_their_normalized_content_fingerprint() {
+fn type2_members_keep_their_raw_content_fingerprint() {
     let sources = [file_a(), B_RENAMED.to_string()];
     let lexed: Vec<LexedFile> = sources.iter().map(|s| RustFrontend.lex(s)).collect();
     let files: Vec<InputFile<'_>> = lexed
@@ -204,10 +204,13 @@ fn type2_members_share_their_normalized_content_fingerprint() {
         .find(|(g, _)| g.clone_type == CloneClass::Type2)
         .map(|(_, i)| i)
         .expect("a type-2 group");
+    // A member's content is its raw text in every class, so lineage overlap
+    // measures retained code; the renamed copy is not the same text. The group
+    // id alone is named in the normalized domain.
     let first = &type2.members[0];
     assert!(
-        type2.members.iter().all(|m| m.content == first.content),
-        "type-2 members must share one normalized content fingerprint"
+        type2.members.iter().any(|m| m.content != first.content),
+        "type-2 member contents are raw, so a renamed copy differs"
     );
     // Findings still tell the occurrences apart.
     let mut findings: Vec<_> = type2.members.iter().map(|m| m.finding).collect();

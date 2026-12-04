@@ -576,7 +576,7 @@ fn two_equal_inputs_serialise_to_the_same_bytes() {
         !suggest(&first.0, &first.1, &settings).candidates.is_empty(),
         "expected a non-empty value"
     );
-    assert_eq!(report.settings_digest, settings.digest());
+    assert_eq!(report.settings_digest, settings.evaluation_digest());
     assert_eq!(report.range.commits, 5);
     assert_eq!(report.range.first, Some(id("c01")));
     assert_eq!(report.range.last, Some(id("c05")));
@@ -830,4 +830,75 @@ fn a_candidate_naming_a_unit_that_no_longer_exists_is_dropped() {
             .retaining(|_| false)
             .candidates
     );
+}
+
+#[test]
+fn suggest_only_settings_leave_the_evaluation_digest_alone() {
+    let settings = Settings::default();
+    let suggest_only = [
+        Settings {
+            max_commit_size: settings.max_commit_size + 1,
+            ..settings.clone()
+        },
+        Settings {
+            min_coupling: 0.5,
+            ..settings.clone()
+        },
+        Settings {
+            min_support: settings.min_support + 1,
+            ..settings.clone()
+        },
+        Settings {
+            suggest_depth: settings.suggest_depth + 1,
+            ..settings
+        },
+    ];
+    for tuned in &suggest_only {
+        assert_eq!(tuned.evaluation_digest(), settings.evaluation_digest());
+        assert_ne!(tuned.digest(), settings.digest());
+    }
+    let evaluated = [
+        Settings {
+            breach_window: settings.breach_window + 1,
+            ..settings.clone()
+        },
+        Settings {
+            history_limit: settings.history_limit + 1,
+            ..settings
+        },
+    ];
+    for tuned in &evaluated {
+        assert_ne!(tuned.evaluation_digest(), settings.evaluation_digest());
+    }
+}
+
+#[test]
+fn the_last_breach_is_the_latest_breach_commit_when_windows_cross() {
+    let ledger = Ledger::new(vec![SeamEntry {
+        id: "four".to_string(),
+        members: ["a", "b", "c", "d"]
+            .iter()
+            .map(|member| format!("crates/{member}/**"))
+            .collect(),
+        note: None,
+    }])
+    .expect("a well-formed ledger");
+    let history = history(&[
+        ("c01", "feat: a and b", &["crates/a/x.rs", "crates/b/x.rs"]),
+        ("c02", "feat: c", &["crates/c/x.rs"]),
+        ("c03", "fix: a", &["crates/a/x.rs"]),
+        ("c04", "fix: b", &["crates/b/x.rs"]),
+        ("c05", "fix: c", &["crates/c/x.rs"]),
+    ]);
+    let report = evaluate(&ledger, &history, &settings(4));
+    let seam = &report.seams[0];
+    let latest = seam
+        .changes
+        .iter()
+        .filter_map(|change| change.breach.as_ref())
+        .map(|breach| breach.commit.clone())
+        .max()
+        .expect("breaches");
+    assert_eq!(seam.last_breach, Some(latest));
+    assert_eq!(seam.last_breach, Some(id("c05")));
 }

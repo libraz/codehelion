@@ -83,6 +83,10 @@ struct Lexer<'d, 's> {
     /// start a preprocessor directive when nothing but whitespace and
     /// comments precede it on its line.
     line_has_token: bool,
+    /// Per quote kind (`"`, `'`), the index up to which a directive literal
+    /// has been shown to have no closing partner, so a later quote of that
+    /// kind on the same logical line does not rescan to the line's end.
+    unpartnered_until: [usize; 2],
     interner: LexemeInterner,
     tokens: Vec<Token>,
     diagnostics: Vec<Diagnostic>,
@@ -116,6 +120,7 @@ impl<'d, 's> Lexer<'d, 's> {
             line: 1,
             column: 1,
             line_has_token: false,
+            unpartnered_until: [0; 2],
             interner: LexemeInterner::new(),
             tokens: Vec::new(),
             diagnostics: Vec::new(),
@@ -413,6 +418,12 @@ impl<'d, 's> Lexer<'d, 's> {
     /// is returned with the position unchanged.
     fn skip_directive_literal(&mut self, quote: char) -> bool {
         let start = self.mark();
+        // A failed scan starting at an earlier quote of this kind ran past this
+        // one in the same state, so this one has no partner either.
+        let kind = usize::from(quote == '\'');
+        if start.index < self.unpartnered_until[kind] {
+            return false;
+        }
         self.bump();
         loop {
             if self.try_line_splice() {
@@ -420,6 +431,7 @@ impl<'d, 's> Lexer<'d, 's> {
             }
             match self.peek(0) {
                 None | Some('\n') => {
+                    self.unpartnered_until[kind] = self.i;
                     self.i = start.index;
                     self.line = start.line;
                     self.column = start.column;
@@ -1345,5 +1357,43 @@ mod tests {
         assert_eq!(keyword.span.start_byte, 3);
         assert_eq!(keyword.span.start_line, 1);
         assert_eq!(keyword.span.start_column, 1);
+    }
+
+    /// What lexing a file of the untrusted size has to stay under. The bound
+    /// separates a scan costing the file's length from one costing its square,
+    /// not a quick machine from a loaded one.
+    const LINEAR_LEX_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn untrusted_file_bytes() -> usize {
+        usize::try_from(codehelion_core::execution::Limits::untrusted().max_file_bytes)
+            .expect("file limit fits in usize")
+    }
+
+    #[test]
+    fn unpartnered_directive_quotes_lex_in_linear_time() {
+        // Each escaped quote after an unpartnered one is itself a quote with no
+        // partner; rescanning the rest of the logical line for every one is
+        // quadratic.
+        let groups = untrusted_file_bytes() / 2;
+        let spliced = untrusted_file_bytes() / 4;
+        for source in [
+            format!("#define X \"{}\nint tail;\n", "\\\"".repeat(groups)),
+            format!("#define X '{}\nint tail;\n", "\\'\\\n".repeat(spliced)),
+        ] {
+            let started = std::time::Instant::now();
+            let (tokens, _) = lex_c(&source);
+            let elapsed = started.elapsed();
+            assert!(tokens.iter().any(|token| token.text == "tail"));
+            assert!(elapsed < LINEAR_LEX_BOUND, "lexing took {elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn a_directive_literal_still_hides_a_comment_opener_after_an_unpartnered_quote() {
+        // The apostrophe has no partner; the string after it does.
+        let (tokens, _) = lex_c("#define X it's \"/*\" y\nint tail;\n/* end */\nint last;\n");
+        for name in ["tail", "last"] {
+            assert!(tokens.iter().any(|token| token.text == name), "{name}");
+        }
     }
 }

@@ -46,9 +46,9 @@
 //!   in [`suggest`] carries on through support and both unit names, which
 //!   cannot tie.
 //! - **The settings that produced a result travel with it.**
-//!   [`Settings::digest`] is recorded in both [`Evaluation`] and
-//!   [`Suggestion`], so two generations whose numbers differ can be told apart
-//!   into "the code moved" and "the thresholds moved".
+//!   [`Settings::evaluation_digest`] is recorded in [`Evaluation`] and
+//!   [`Settings::digest`] in [`Suggestion`], so two generations whose numbers
+//!   differ can be told apart into "the code moved" and "the thresholds moved".
 //!
 //! # What it cannot see
 //!
@@ -194,6 +194,32 @@ impl Settings {
         blake3::hash(self.canonical().as_bytes())
             .to_hex()
             .to_string()
+    }
+
+    /// A digest of the settings an [`evaluate`] result depends on.
+    ///
+    /// Two evaluations are generations of one measurement exactly when this
+    /// agrees. The thresholds only [`suggest`] reads are left out, so tuning
+    /// them does not end the comparison between recorded evaluations.
+    #[must_use]
+    pub fn evaluation_digest(&self) -> String {
+        let Self {
+            breach_window,
+            history_limit,
+            max_commit_size: _,
+            min_coupling: _,
+            min_support: _,
+            suggest_depth: _,
+        } = self;
+        blake3::hash(
+            format!(
+                "seam-tracking.breach-window={breach_window}\n\
+                 seam-tracking.history-limit={history_limit}\n"
+            )
+            .as_bytes(),
+        )
+        .to_hex()
+        .to_string()
     }
 
     /// The text the digest is taken over: one `key=value` line per field, in a
@@ -419,7 +445,8 @@ pub struct SeamMetrics {
 /// What a ledger and a history say about each other.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evaluation {
-    /// Digest of the settings the counts were computed under.
+    /// Digest of the settings the counts depend on
+    /// ([`Settings::evaluation_digest`]).
     pub settings_digest: String,
     /// The commits they were computed over.
     pub range: HistoryRange,
@@ -448,7 +475,7 @@ pub fn evaluate(ledger: &Ledger, history: &History, settings: &Settings) -> Eval
         .map(|(index, entry)| metrics(ledger, index, entry, commits, settings.breach_window))
         .collect();
     Evaluation {
-        settings_digest: settings.digest(),
+        settings_digest: settings.evaluation_digest(),
         range: history.range(),
         seams,
     }

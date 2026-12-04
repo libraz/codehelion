@@ -6,8 +6,10 @@
 //! membership uses the nearest enclosing manifest with a `[package]` section, so
 //! workspaces are handled without resolving member globs.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use codehelion_helper_protocol::tree_file::{Links, read_text_bounded};
 use serde::Deserialize;
 
 use super::source_unit::TargetKind;
@@ -40,25 +42,20 @@ struct Package {
     lib_name: Option<String>,
     /// Absolute path of an explicit `[lib] path`, if the manifest set one.
     lib_path: Option<PathBuf>,
-    /// Explicit `[[bin]]` entries that gave both a name and a path.
-    bins: Vec<Binary>,
+    /// Explicit `[[bin]]` entries that gave both a name and a path, by path;
+    /// the first entry declaring a path names it.
+    bins: HashMap<PathBuf, String>,
     /// Absolute paths of explicit `[[bin]] path` entries.
-    bin_paths: Vec<PathBuf>,
-}
-
-/// An explicitly declared binary target.
-#[derive(Debug, Clone)]
-struct Binary {
-    name: String,
-    path: PathBuf,
+    bin_paths: HashSet<PathBuf>,
 }
 
 /// The recognised Cargo packages in a scanned tree.
 #[derive(Debug, Clone, Default)]
 pub struct CargoLayout {
-    /// Packages sorted by descending root-path depth, so the first ancestor
-    /// match is the nearest enclosing package.
+    /// Packages in manifest order.
     packages: Vec<Package>,
+    /// Index into `packages` by root; the first manifest at a root keeps it.
+    by_root: HashMap<PathBuf, usize>,
 }
 
 /// A package discovered in the tree, for reporting.
@@ -73,17 +70,20 @@ pub struct PackageInfo {
 impl CargoLayout {
     /// Build a layout from a set of `Cargo.toml` paths.
     ///
-    /// Manifests without a `[package]` section (pure `[workspace]` roots) or
-    /// that fail to parse are skipped; a malformed manifest never aborts
+    /// Manifests without a `[package]` section (pure `[workspace]` roots), or
+    /// that hold more than `max_file_bytes` when read, cannot be read as UTF-8
+    /// text or fail to parse are skipped; such a manifest never aborts
     /// discovery.
     #[must_use]
-    pub fn from_manifests(manifests: &[PathBuf]) -> Self {
+    pub fn from_manifests(manifests: &[PathBuf], max_file_bytes: u64) -> Self {
         let mut packages = Vec::new();
+        let mut by_root = HashMap::new();
         for manifest_path in manifests {
             let Some(root) = manifest_path.parent() else {
                 continue;
             };
-            let Ok(text) = std::fs::read_to_string(manifest_path) else {
+            // The ceiling is held by the read: the file can grow after the walk.
+            let Ok(text) = read_text_bounded(manifest_path, Links::Follow, max_file_bytes) else {
                 continue;
             };
             let Ok(manifest) = toml::from_str::<Manifest>(&text) else {
@@ -97,22 +97,18 @@ impl CargoLayout {
                 path: None,
             });
             let lib_path = lib.path.map(|path| root.join(path));
-            let bins: Vec<Binary> = manifest
-                .bin
-                .iter()
-                .filter_map(|bin| {
-                    Some(Binary {
-                        name: bin.name.clone()?,
-                        path: root.join(bin.path.clone()?),
-                    })
-                })
-                .collect();
-            let bin_paths = manifest
-                .bin
-                .into_iter()
-                .filter_map(|bin| bin.path)
-                .map(|path| root.join(path))
-                .collect();
+            let mut bins = HashMap::new();
+            let mut bin_paths = HashSet::new();
+            for bin in manifest.bin {
+                let Some(path) = bin.path.map(|path| root.join(path)) else {
+                    continue;
+                };
+                if let Some(name) = bin.name {
+                    bins.entry(path.clone()).or_insert(name);
+                }
+                bin_paths.insert(path);
+            }
+            by_root.entry(root.to_path_buf()).or_insert(packages.len());
             packages.push(Package {
                 root: root.to_path_buf(),
                 name: package.name,
@@ -122,9 +118,16 @@ impl CargoLayout {
                 bin_paths,
             });
         }
-        // Deeper roots first: a nested package wins over an enclosing workspace.
-        packages.sort_by_key(|p| std::cmp::Reverse(p.root.components().count()));
-        Self { packages }
+        Self { packages, by_root }
+    }
+
+    /// The nearest package enclosing `absolute_path`: the deepest root among
+    /// its ancestors, found in one lookup per path component.
+    fn package_of(&self, absolute_path: &Path) -> Option<&Package> {
+        absolute_path
+            .ancestors()
+            .find_map(|ancestor| self.by_root.get(ancestor))
+            .and_then(|&index| self.packages.get(index))
     }
 
     /// The recognised packages, ordered by name and then by root.
@@ -154,11 +157,7 @@ impl CargoLayout {
     /// `(None, TargetKind::Unknown)`.
     #[must_use]
     pub fn classify(&self, absolute_path: &Path) -> (Option<String>, TargetKind) {
-        let Some(package) = self
-            .packages
-            .iter()
-            .find(|p| absolute_path.starts_with(&p.root))
-        else {
+        let Some(package) = self.package_of(absolute_path) else {
             return (None, TargetKind::Unknown);
         };
         let kind = package.target_kind(absolute_path);
@@ -182,11 +181,7 @@ impl CargoLayout {
     /// which is worse than reporting that nobody asked.
     #[must_use]
     pub fn crate_name(&self, absolute_path: &Path) -> Option<String> {
-        let package = self
-            .packages
-            .iter()
-            .find(|p| absolute_path.starts_with(&p.root))?;
-        package
+        self.package_of(absolute_path)?
             .crate_name(absolute_path)
             .map(|name| identifier(&name))
     }
@@ -206,7 +201,7 @@ impl Package {
         {
             return TargetKind::Library;
         }
-        if self.bin_paths.iter().any(|bin| bin == absolute_path) {
+        if self.bin_paths.contains(absolute_path) {
             return TargetKind::Binary;
         }
         let Ok(rel) = absolute_path.strip_prefix(&self.root) else {
@@ -219,8 +214,8 @@ impl Package {
     fn crate_name(&self, absolute_path: &Path) -> Option<String> {
         // A declared target settles it whatever the path looks like, which is
         // the point of declaring one.
-        if let Some(bin) = self.bins.iter().find(|bin| bin.path == absolute_path) {
-            return Some(bin.name.clone());
+        if let Some(name) = self.bins.get(absolute_path) {
+            return Some(name.clone());
         }
         if self
             .lib_path
@@ -285,7 +280,10 @@ fn classify_by_convention(rel: &Path) -> TargetKind {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
+    use crate::discovery::DEFAULT_MAX_FILE_BYTES;
 
     fn write_manifest(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("Cargo.toml");
@@ -297,7 +295,7 @@ mod tests {
     fn conventional_paths_map_to_target_kinds() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = write_manifest(dir.path(), "[package]\nname = \"demo\"\n");
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
 
         let cases = [
             ("src/lib.rs", TargetKind::Library),
@@ -323,7 +321,7 @@ mod tests {
         let inner_dir = root.path().join("inner");
         std::fs::create_dir_all(&inner_dir).unwrap();
         let inner = write_manifest(&inner_dir, "[package]\nname = \"inner\"\n");
-        let layout = CargoLayout::from_manifests(&[workspace, inner]);
+        let layout = CargoLayout::from_manifests(&[workspace, inner], DEFAULT_MAX_FILE_BYTES);
 
         let (pkg, kind) = layout.classify(&inner_dir.join("src/lib.rs"));
         assert_eq!(pkg.as_deref(), Some("inner"));
@@ -337,7 +335,7 @@ mod tests {
             dir.path(),
             "[package]\nname = \"demo\"\n[lib]\npath = \"lib/entry.rs\"\n",
         );
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
         let (_, kind) = layout.classify(&dir.path().join("lib/entry.rs"));
         assert_eq!(kind, TargetKind::Library);
     }
@@ -357,7 +355,7 @@ mod tests {
     fn each_target_is_the_crate_its_files_belong_to() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = write_manifest(dir.path(), "[package]\nname = \"demo\"\n");
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
         let cases = [
             ("src/lib.rs", Some("demo")),
             ("src/engine/mod.rs", Some("demo")),
@@ -392,7 +390,7 @@ mod tests {
              [lib]\nname = \"engine\"\npath = \"lib/entry.rs\"\n\
              [[bin]]\nname = \"tool\"\npath = \"cmd/run.rs\"\n",
         );
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
         assert_eq!(
             layout
                 .crate_name(&dir.path().join("lib/entry.rs"))
@@ -419,7 +417,7 @@ mod tests {
     fn a_dash_in_a_package_name_is_an_underscore_in_the_crate_name() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = write_manifest(dir.path(), "[package]\nname = \"my-crate\"\n");
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
         assert_eq!(
             layout.crate_name(&dir.path().join("src/lib.rs")).as_deref(),
             Some("my_crate")
@@ -448,9 +446,10 @@ mod tests {
             ));
         }
 
-        let found_one_way = CargoLayout::from_manifests(&roots).packages();
+        let found_one_way = CargoLayout::from_manifests(&roots, DEFAULT_MAX_FILE_BYTES).packages();
         roots.reverse();
-        let found_the_other = CargoLayout::from_manifests(&roots).packages();
+        let found_the_other =
+            CargoLayout::from_manifests(&roots, DEFAULT_MAX_FILE_BYTES).packages();
 
         assert_eq!(found_one_way, found_the_other);
         let ordered: Vec<PathBuf> = found_one_way
@@ -467,7 +466,131 @@ mod tests {
     fn workspace_only_manifest_yields_no_packages() {
         let dir = tempfile::tempdir().unwrap();
         let manifest = write_manifest(dir.path(), "[workspace]\nmembers = []\n");
-        let layout = CargoLayout::from_manifests(&[manifest]);
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
         assert!(layout.packages().is_empty(), "{:?}", layout.packages());
+    }
+
+    /// A manifest is held to the ceiling when it is read, not only when the
+    /// walk measured it, so one that grew past the limit is skipped rather
+    /// than loaded whole.
+    #[test]
+    fn a_manifest_over_the_ceiling_when_read_yields_no_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!("[package]\nname = \"demo\"\n# {}\n", "x".repeat(4096));
+        let manifest = write_manifest(dir.path(), &body);
+        let ceiling = u64::try_from(body.len()).unwrap() - 1;
+
+        let layout = CargoLayout::from_manifests(std::slice::from_ref(&manifest), ceiling);
+        assert!(layout.packages().is_empty(), "{:?}", layout.packages());
+        assert_eq!(
+            layout.classify(&dir.path().join("src/lib.rs")),
+            (None, TargetKind::Unknown)
+        );
+
+        let within = CargoLayout::from_manifests(&[manifest], ceiling + 1);
+        assert_eq!(within.packages().len(), 1);
+    }
+
+    /// The package scan every file pays for once: the nearest enclosing
+    /// package found by a linear search over all of them, deepest root first.
+    fn nearest_by_search<'a>(packages: &'a [(PathBuf, String)], file: &Path) -> Option<&'a str> {
+        packages
+            .iter()
+            .filter(|(root, _)| file.starts_with(root))
+            .max_by_key(|(root, _)| root.components().count())
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// Attribution looks a file's package up by its ancestors, so thousands
+    /// of nested manifests and declared binaries answer exactly what a search
+    /// over all of them would.
+    #[test]
+    fn many_packages_and_binaries_attribute_each_file_to_its_nearest_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifests = vec![write_manifest(
+            dir.path(),
+            &format!(
+                "[package]\nname = \"top\"\n{}",
+                (0..2000).fold(String::new(), |mut bins, index| {
+                    let _ = write!(
+                        bins,
+                        "[[bin]]\nname = \"tool{index}\"\npath = \"cmd/tool{index}.rs\"\n"
+                    );
+                    bins
+                })
+            ),
+        )];
+        let mut expected = vec![(dir.path().to_path_buf(), "top".to_owned())];
+        for outer in 0..40 {
+            for inner in 0..40 {
+                let package_root = dir.path().join(format!("members/m{outer}/n{inner}"));
+                std::fs::create_dir_all(&package_root).unwrap();
+                let name = format!("member-{outer}-{inner}");
+                manifests.push(write_manifest(
+                    &package_root,
+                    &format!("[package]\nname = \"{name}\"\n"),
+                ));
+                expected.push((package_root, name));
+            }
+        }
+        let layout = CargoLayout::from_manifests(&manifests, DEFAULT_MAX_FILE_BYTES);
+        assert_eq!(layout.packages().len(), expected.len());
+
+        let mut files = vec![
+            dir.path().join("src/lib.rs"),
+            dir.path().join("members/loose.rs"),
+            dir.path().join("cmd/tool1999.rs"),
+        ];
+        for outer in 0..40 {
+            for inner in 0..40 {
+                let package_root = dir.path().join(format!("members/m{outer}/n{inner}"));
+                files.push(package_root.join("src/lib.rs"));
+                files.push(package_root.join("tests/it.rs"));
+            }
+            files.push(dir.path().join(format!("members/m{outer}/between.rs")));
+        }
+        for file in &files {
+            let (package, _) = layout.classify(file);
+            assert_eq!(
+                package.as_deref(),
+                nearest_by_search(&expected, file),
+                "{}",
+                file.display()
+            );
+        }
+        assert_eq!(
+            layout.classify(&dir.path().join("cmd/tool1999.rs")),
+            (Some("top".to_owned()), TargetKind::Binary)
+        );
+        assert_eq!(
+            layout
+                .crate_name(&dir.path().join("cmd/tool1999.rs"))
+                .as_deref(),
+            Some("tool1999")
+        );
+        assert_eq!(
+            layout
+                .crate_name(&dir.path().join("members/m3/n7/tests/it.rs"))
+                .as_deref(),
+            Some("it")
+        );
+    }
+
+    /// Two `[[bin]]` entries at one path: the first one names it, as it did
+    /// when the entries were searched in order.
+    #[test]
+    fn the_first_binary_declared_at_a_path_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = write_manifest(
+            dir.path(),
+            "[package]\nname = \"demo\"\n\
+             [[bin]]\nname = \"first\"\npath = \"cmd/run.rs\"\n\
+             [[bin]]\nname = \"second\"\npath = \"cmd/run.rs\"\n",
+        );
+        let layout = CargoLayout::from_manifests(&[manifest], DEFAULT_MAX_FILE_BYTES);
+        assert_eq!(
+            layout.crate_name(&dir.path().join("cmd/run.rs")).as_deref(),
+            Some("first")
+        );
     }
 }

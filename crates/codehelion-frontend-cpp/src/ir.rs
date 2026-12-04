@@ -1341,4 +1341,52 @@ int S::out_of_class() { return 2; }
             file.diagnostics
         );
     }
+
+    /// What extracting signatures from a hostile file has to stay under. The
+    /// bound separates work linear in the declarator from work quadratic or
+    /// worse in it, not a quick machine from a loaded one.
+    const LINEAR_SIGNATURE_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[test]
+    fn a_deeply_nested_qualifier_is_bounded_not_quadratic() {
+        // Each nested call makes every parameter reference below it climb one
+        // more ancestor, so the climb has to be bounded by the depth cap.
+        let nesting = 500;
+        let expression = format!("{}x{}", "g(x,".repeat(nesting), ")".repeat(nesting));
+        for qualifier in [
+            format!("noexcept({expression})"),
+            format!("-> decltype({expression})"),
+        ] {
+            let source = format!("int f(int x) {qualifier} {{ return 0; }}");
+            let started = std::time::Instant::now();
+            let file = parse(&source);
+            let elapsed = started.elapsed();
+            assert!(file.signatures.is_empty(), "{qualifier}");
+            assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
+        }
+    }
+
+    #[test]
+    fn a_template_with_very_many_parameters_gets_its_signature_in_linear_time() {
+        use core::fmt::Write as _;
+
+        let count = 5_000;
+        let mut source = String::from("template <");
+        for index in 0..count {
+            let _ = write!(source, "typename T{index}, ");
+        }
+        source.push_str("typename Last> struct Wide { T0 first(T0 a, Last b) { return a; } };\n");
+        source.push_str("template <");
+        for index in 0..count {
+            let _ = write!(source, "int N{index} = 1, ");
+        }
+        source.push_str("int Tail = 2> int value(int x) { return x; }\n");
+
+        let started = std::time::Instant::now();
+        let file = parse(&source);
+        let elapsed = started.elapsed();
+
+        assert!(!file.signatures.is_empty(), "{:?}", file.error_ranges);
+        assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
+    }
 }

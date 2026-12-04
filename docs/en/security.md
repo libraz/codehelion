@@ -57,9 +57,16 @@ codehelion artifact analyze path/to/binary --untrusted
 budgets, and for artifacts the input, time and memory ceilings — and permits no
 execution at all. A configured database path must remain inside the scanned path
 under it, and a database whose `.lock`, `-wal`, `-shm` or `-journal` file is a
-symlink is refused; an explicit `--db` remains a deliberate operator choice. For
+symlink is refused; an explicit `--db` remains a deliberate operator choice. Run
+history already in a database inside the tree is not read back, so a scan under
+it neither reuses nor compares with what the tree recorded; a database whose rows
+refer to rows it does not hold is refused. For
 artifacts the ceilings also bound how much PDB debug information is expanded,
 as they do for DWARF.
+
+A database holding a schema object codehelion did not create, such as a trigger
+or a view, is refused on every run, and so is a default database placement that a
+link in the tree leads outside it.
 
 It is a flag rather than a configuration key for the same reason: the file that
 would carry the setting is supplied by the tree whose trust level is in question.

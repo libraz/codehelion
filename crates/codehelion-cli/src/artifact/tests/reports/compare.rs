@@ -1429,3 +1429,26 @@ fn symbol_identity_assumption_fits_a_line() {
     let line = format!("assumption: {SYMBOL_IDENTITY_CHANGED}");
     assert!(line.len() <= 300, "{} characters", line.len());
 }
+
+/// A name that several symbols carry is not one symbol, so the modified count
+/// agrees with the replacement pairing that refuses to pair it.
+#[test]
+fn a_name_shared_by_identical_copies_is_not_a_modified_symbol() {
+    let copies = |seeds: &[&[u8]]| {
+        seeds
+            .iter()
+            .map(|seed| comparison_symbol(Some("memcpy"), seed, 4))
+            .collect::<Vec<_>>()
+    };
+    let shared = symbol_comparison(copies(&[b"same", b"same"]), copies(&[b"changed"]));
+    assert_eq!(shared.symbol_changes.modified_named_symbols, 0);
+    assert!(
+        shared
+            .symbol_deltas
+            .iter()
+            .all(|delta| delta.counterpart.is_none())
+    );
+
+    let single = symbol_comparison(copies(&[b"same"]), copies(&[b"changed"]));
+    assert_eq!(single.symbol_changes.modified_named_symbols, 1);
+}

@@ -187,18 +187,27 @@ pub(crate) fn apply_baseline(
         stale: as_u64(delta.gone.len()),
         appeared: as_u64(delta.appeared.len()),
         expanded: as_u64(delta.expanded.len()),
+        // A committed baseline can carry any count, so totals saturate.
         expanded_instances: delta
             .expanded
             .iter()
             .map(|entry| entry.added_instances)
-            .sum(),
-        stale_tokens: delta.gone.iter().map(|entry| entry.duplicated_tokens).sum(),
+            .fold(0, u64::saturating_add),
+        stale_tokens: delta
+            .gone
+            .iter()
+            .map(|entry| entry.duplicated_tokens)
+            .fold(0, u64::saturating_add),
         appeared_tokens: delta
             .appeared
             .iter()
             .map(|entry| entry.duplicated_tokens)
-            .sum(),
-        expanded_tokens: delta.expanded.iter().map(|entry| entry.added_tokens).sum(),
+            .fold(0, u64::saturating_add),
+        expanded_tokens: delta
+            .expanded
+            .iter()
+            .map(|entry| entry.added_tokens)
+            .fold(0, u64::saturating_add),
         gone: delta
             .gone
             .iter()
@@ -214,5 +223,56 @@ pub(crate) fn apply_baseline(
                 }),
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{BTreeMap, BaselineMode, ScanBaseline, apply_baseline};
+    use crate::baseline::{BaselinePartition, Entry, Provenance};
+
+    fn entry(group: &str, instances: u64, duplicated_tokens: u64) -> Entry {
+        Entry {
+            group: group.to_string(),
+            clone_type: "type-1".to_string(),
+            instances,
+            duplicated_tokens,
+            occurrences: Vec::new(),
+            anchor: None,
+        }
+    }
+
+    /// Entries whose recorded token counts overflow when added still produce
+    /// a status, and nothing is matched that the baseline did not hold.
+    #[test]
+    fn a_baseline_carrying_overflowing_counts_is_totalled_without_wrapping() {
+        let entries = vec![entry("aa11", 2, u64::MAX), entry("bb22", 2, u64::MAX)];
+        let covered: BTreeMap<String, u64> = entries
+            .iter()
+            .map(|entry| (entry.group.clone(), entry.instances))
+            .collect();
+        let baseline = ScanBaseline {
+            file: "baseline.json".to_string(),
+            mode: BaselineMode::Compare,
+            entries: BaselinePartition {
+                from_run: 1,
+                build_variant: Provenance {
+                    mode: "fast".to_string(),
+                    normalization_version: 1,
+                    fingerprint: "00".to_string(),
+                },
+                detector_versions: Vec::new(),
+                min_clone_tokens: 20,
+                entries,
+            },
+            covered,
+        };
+
+        let status = apply_baseline(&baseline, &mut []);
+        assert_eq!(status.entries, 2);
+        assert_eq!(status.stale, 2);
+        assert_eq!(status.matched, 0);
+        assert_eq!(status.stale_tokens, u64::MAX);
     }
 }

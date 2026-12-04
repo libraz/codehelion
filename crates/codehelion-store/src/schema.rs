@@ -60,6 +60,9 @@
 //! other layout is rejected without automatic migration; the operator must
 //! move it aside or choose a fresh database path and scan again.
 
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
 use codehelion_helper_protocol::ir::Unavailability;
 use rusqlite::Connection;
 
@@ -1017,7 +1020,7 @@ fn vocabulary(names: impl Iterator<Item = &'static str>) -> String {
 pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     if has_meta(conn)? {
         match version(conn)? {
-            SCHEMA_VERSION => return Ok(()),
+            SCHEMA_VERSION => return ensure_own_schema(conn),
             0 => {}
             found => return Err(StoreError::UnsupportedSchema { found }),
         }
@@ -1025,8 +1028,9 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if has_meta(&tx)? {
         match version(&tx)? {
-            SCHEMA_VERSION => return Ok(()),
-            0 => {}
+            SCHEMA_VERSION => return ensure_own_schema(&tx),
+            // Only a creation cut short before the baseline is completed.
+            0 if holds_only_meta(&tx)? => {}
             found => return Err(StoreError::UnsupportedSchema { found }),
         }
     } else {
@@ -1066,15 +1070,81 @@ fn has_meta(conn: &Connection) -> Result<bool, StoreError> {
     )?)
 }
 
+/// Whether `schema_meta` is the only object `conn` defines.
+fn holds_only_meta(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT NOT EXISTS(
+             SELECT 1 FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%' AND NOT (type = 'table' AND name = 'schema_meta')
+         )",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Validate an existing database without creating its baseline.
+///
+/// Reads only `sqlite_master`, the version marker and the table list, none of
+/// which runs anything the database defines, so a refused database has had no
+/// statement of its own executed.
 pub(crate) fn validate_existing(conn: &Connection) -> Result<(), StoreError> {
     if !has_meta(conn)? {
         return Err(StoreError::UnsupportedSchema { found: 0 });
     }
     match version(conn)? {
-        SCHEMA_VERSION => Ok(()),
+        SCHEMA_VERSION => ensure_own_schema(conn),
         found => Err(StoreError::UnsupportedSchema { found }),
     }
+}
+
+/// One schema object as `sqlite_master` names it: type, name, owning table.
+type SchemaObject = (String, String, String);
+
+/// Refuse a database holding any schema object the baseline does not create.
+///
+/// Objects are compared by type, name and owning table rather than by their
+/// SQL text: a vocabulary slot's word list grows with its producing type
+/// without a version change, so the text of a compatible table can differ
+/// from this build's. A trigger or view is never this build's, and a table
+/// is refused when `SQLite` lists it as anything but an ordinary table.
+fn ensure_own_schema(conn: &Connection) -> Result<(), StoreError> {
+    let own = own_objects()?;
+    let mut objects = conn.prepare("SELECT type, name, tbl_name FROM main.sqlite_master")?;
+    let found = objects
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<Vec<SchemaObject>, _>>()?;
+    if let Some((kind, name, _)) = found.into_iter().find(|object| !own.contains(object)) {
+        return Err(StoreError::ForeignSchemaObject { kind, name });
+    }
+    let mut tables =
+        conn.prepare("SELECT type, name FROM pragma_table_list WHERE schema = 'main'")?;
+    let unusual = tables
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .find(|(kind, _)| kind != "table");
+    if let Some((kind, name)) = unusual {
+        return Err(StoreError::ForeignSchemaObject { kind, name });
+    }
+    Ok(())
+}
+
+/// Every schema object a fresh baseline holds, built once from the baseline
+/// itself so the list cannot fall behind the layout.
+fn own_objects() -> Result<&'static BTreeSet<SchemaObject>, StoreError> {
+    static OWN: OnceLock<BTreeSet<SchemaObject>> = OnceLock::new();
+    if let Some(own) = OWN.get() {
+        return Ok(own);
+    }
+    let mut conn = crate::connection::connect_in_memory()?;
+    initialize(&mut conn)?;
+    let mut objects = conn.prepare("SELECT type, name, tbl_name FROM main.sqlite_master")?;
+    let own = objects
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<BTreeSet<SchemaObject>, _>>()?;
+    Ok(OWN.get_or_init(|| own))
 }
 
 /// The schema version currently recorded in `conn`.

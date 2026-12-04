@@ -3,9 +3,13 @@
 //!
 //! A fact is written in text as `label: value`, in CSV under its column, and
 //! in JSON at its pointer. Adding an entry here is what makes a fact reach all
-//! three, so no rendering can carry a fact the others leave out.
+//! three, so no rendering can carry a fact the others leave out. A table whose
+//! facts text already states inside a block of its own (correlation,
+//! capabilities) is written to CSV from here and checked against that block.
 
 use super::{ArtifactComparisonReport, ArtifactReport, ComparisonArtifact};
+use crate::artifact::metrics::{SizeCategory, SizeClassification};
+use crate::artifact::render::stated_bytes;
 
 /// One scalar fact of a report of type `R`.
 pub(in crate::artifact) struct ReportFact<R> {
@@ -215,3 +219,151 @@ pub(in crate::artifact) const COMPARISON_FACTS: &[ReportFact<ArtifactComparisonR
         value: |report| Some(report.symbol_changes.modified_named_symbols.to_string()),
     },
 ];
+
+/// One correlation field as every rendering spells it, or `None` while the
+/// report has no correlation.
+fn correlation_field(
+    report: &ArtifactReport,
+    field: fn(&super::ArtifactCorrelationReport) -> String,
+) -> Option<String> {
+    report.correlation.as_ref().map(field)
+}
+
+/// A number as JSON spells it, so CSV and JSON agree on a float's digits.
+fn json_number(value: f64) -> String {
+    serde_json::to_string(&value).unwrap_or_default()
+}
+
+/// A reason tally as the JSON object that carries it.
+fn json_tally(tally: &std::collections::BTreeMap<String, usize>) -> String {
+    serde_json::to_string(tally).unwrap_or_default()
+}
+
+/// The correlation facts text states in its `source correlation` block,
+/// written to the artifact CSV summary under columns of their own.
+pub(in crate::artifact) const CORRELATION_FACTS: &[ReportFact<ArtifactReport>] = &[
+    ReportFact {
+        label: "mapping coverage",
+        column: "mapping_coverage",
+        json_pointer: "/correlation/mapping_coverage",
+        value: |report| correlation_field(report, |c| json_number(c.mapping_coverage)),
+    },
+    ReportFact {
+        label: "mapped symbol bytes",
+        column: "mapped_symbol_bytes",
+        json_pointer: "/correlation/mapped_symbol_bytes",
+        value: |report| correlation_field(report, |c| c.mapped_symbol_bytes.to_string()),
+    },
+    ReportFact {
+        label: "mapped symbol bytes ratio",
+        column: "mapped_symbol_bytes_ratio",
+        json_pointer: "/correlation/mapped_symbol_bytes_ratio",
+        value: |report| correlation_field(report, |c| json_number(c.mapped_symbol_bytes_ratio)),
+    },
+    ReportFact {
+        label: "unmapped symbol bytes",
+        column: "unmapped_symbol_bytes",
+        json_pointer: "/correlation/unmapped_symbol_bytes",
+        value: |report| correlation_field(report, |c| c.unmapped_symbol_bytes.to_string()),
+    },
+    ReportFact {
+        label: "source entities",
+        column: "source_entities",
+        json_pointer: "/correlation/source_entities",
+        value: |report| correlation_field(report, |c| c.source_entities.to_string()),
+    },
+    ReportFact {
+        label: "unmapped sources",
+        column: "unmapped_sources",
+        json_pointer: "/correlation/unmapped_sources",
+        value: |report| correlation_field(report, |c| c.unmapped_sources.to_string()),
+    },
+    ReportFact {
+        label: "unmapped symbol reasons",
+        column: "unmapped_symbol_reasons_json",
+        json_pointer: "/correlation/unmapped_symbol_reasons",
+        value: |report| correlation_field(report, |c| json_tally(&c.unmapped_symbol_reasons)),
+    },
+    ReportFact {
+        label: "unmapped source reasons",
+        column: "unmapped_source_reasons_json",
+        json_pointer: "/correlation/unmapped_source_reasons",
+        value: |report| correlation_field(report, |c| json_tally(&c.unmapped_source_reasons)),
+    },
+];
+
+/// The capabilities that decide whether a duplicate or reachability result
+/// was computed or withheld, so an unavailable analysis reads differently from
+/// one that found nothing.
+pub(in crate::artifact) const CAPABILITY_FACTS: &[ReportFact<ArtifactReport>] = &[
+    ReportFact {
+        label: "normalized duplicates",
+        column: "normalized_duplicates",
+        json_pointer: "/capabilities/normalized_duplicates",
+        value: |report| Some(report.capabilities.normalized_duplicates.to_string()),
+    },
+    ReportFact {
+        label: "call graph",
+        column: "call_graph",
+        json_pointer: "/capabilities/call_graph",
+        value: |report| Some(report.capabilities.call_graph.to_string()),
+    },
+];
+
+/// One size category of `sizes`, with absent evidence spelled as the other
+/// renderings spell it.
+fn size_of(sizes: &SizeClassification, category: SizeCategory) -> Option<String> {
+    sizes
+        .stated()
+        .into_iter()
+        .find(|(stated, _)| *stated == category)
+        .map(|(_, bytes)| stated_bytes(bytes))
+}
+
+/// One size category of one side of a comparison.
+macro_rules! size_fact {
+    ($side:ident, $category:ident, $key:literal) => {
+        ReportFact {
+            label: concat!(stringify!($side), " ", $key),
+            column: concat!(stringify!($side), "_", $key),
+            json_pointer: concat!("/", stringify!($side), "/sizes/", $key),
+            value: |report| size_of(&report.$side.sizes, SizeCategory::$category),
+        }
+    };
+}
+
+/// The confidence one side's classification carries under `$field`.
+macro_rules! confidence_fact {
+    ($side:ident, $field:ident) => {
+        ReportFact {
+            label: concat!(stringify!($side), " ", stringify!($field)),
+            column: concat!(stringify!($side), "_", stringify!($field)),
+            json_pointer: concat!("/", stringify!($side), "/sizes/", stringify!($field)),
+            value: |report| Some(format!("{:?}", report.$side.sizes.$field)),
+        }
+    };
+}
+
+/// Every size category and confidence of each named side, in the order the
+/// classification states them.
+macro_rules! size_facts {
+    ($($side:ident),+) => {
+        &[$(
+            size_fact!($side, Observed, "observed_bytes"),
+            size_fact!($side, Duplicated, "duplicated_bytes"),
+            size_fact!($side, DuplicatedNormalized, "duplicated_bytes_normalized"),
+            size_fact!($side, Retained, "retained_bytes"),
+            size_fact!($side, SharedDependency, "shared_dependency_bytes"),
+            size_fact!($side, DuplicatedData, "duplicated_data_bytes"),
+            size_fact!($side, UpperBoundSavings, "upper_bound_savings_bytes"),
+            size_fact!($side, EstimatedRefactorSavings, "estimated_refactor_savings_bytes"),
+            size_fact!($side, VerifiedSavings, "verified_savings_bytes"),
+            confidence_fact!($side, clone_confidence),
+            confidence_fact!($side, savings_confidence),
+        )+]
+    };
+}
+
+/// The size classification each side of a comparison states.
+pub(in crate::artifact) const COMPARISON_SIZE_FACTS: &[ReportFact<ArtifactComparisonReport>] =
+    size_facts!(before, after);

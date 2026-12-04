@@ -38,20 +38,8 @@ fn structural_non_exact_group_ids_survive_consistent_renames() {
     let after = corpus(3, 4);
 
     assert_eq!(
-        group_fingerprint(
-            group.clone_type,
-            group.canonical,
-            &group.members,
-            &before,
-            &variant
-        ),
-        group_fingerprint(
-            group.clone_type,
-            group.canonical,
-            &group.members,
-            &after,
-            &variant
-        ),
+        group_fingerprint(group.clone_type, &group.members, &before, &variant),
+        group_fingerprint(group.clone_type, &group.members, &after, &variant),
     );
 
     let exact_group = grouping::StructuralGroup {
@@ -61,14 +49,12 @@ fn structural_non_exact_group_ids_survive_consistent_renames() {
     assert_ne!(
         group_fingerprint(
             exact_group.clone_type,
-            exact_group.canonical,
             &exact_group.members,
             &before,
             &variant
         ),
         group_fingerprint(
             exact_group.clone_type,
-            exact_group.canonical,
             &exact_group.members,
             &after,
             &variant
@@ -410,4 +396,102 @@ fn a_non_dominant_shape_does_not_label_a_group() {
         dominant_boilerplate(&grouped(vec![0, 1, 2, 3, 4]), &units),
         None
     );
+}
+
+/// Units holding the given normalized contents, one per file, with raw content
+/// equal to normalized content.
+fn units_holding(contents: &[u8]) -> Vec<Unit> {
+    contents
+        .iter()
+        .enumerate()
+        .map(|(file, &content)| Unit {
+            content: FragmentFingerprint::from_bytes([content; 16]),
+            normalized_content: FragmentFingerprint::from_bytes([content; 16]),
+            ..unit_at(file, 0, 10)
+        })
+        .collect()
+}
+
+fn structural_rust() -> BuildVariant {
+    BuildVariant::structural(
+        LanguageSelection {
+            rust: true,
+            c: false,
+            cpp: false,
+        },
+        Language::Rust,
+    )
+}
+
+#[test]
+fn a_group_id_names_its_member_content_set_and_nothing_else() {
+    let variant = structural_rust();
+    // X, Y, then another copy of Y.
+    let units = units_holding(&[1, 2, 2]);
+    let held = group_fingerprint(CloneClass::Type3, &[0, 1], &units, &variant);
+    // Another copy of held content, and a member order that would make the
+    // copy the medoid, leave the id where it was.
+    assert_eq!(
+        group_fingerprint(CloneClass::Type3, &[2, 0, 1], &units, &variant),
+        held
+    );
+    assert_eq!(
+        group_fingerprint(CloneClass::Type3, &[1, 0], &units, &variant),
+        held
+    );
+    // New content moves it; so does the class.
+    let grown = units_holding(&[1, 2, 3]);
+    assert_ne!(
+        group_fingerprint(CloneClass::Type3, &[0, 1, 2], &grown, &variant),
+        held
+    );
+    assert_ne!(
+        group_fingerprint(CloneClass::Type2, &[0, 1], &units, &variant),
+        held
+    );
+}
+
+#[test]
+fn two_groups_naming_one_content_set_are_reported_as_one() {
+    // A0 and A1 hold content X, B0 and B1 content Y. Each A is verified only
+    // against one B, so grouping sees two components and forms two groups over
+    // the same content set {X, Y}.
+    let variant = structural_rust();
+    let units = units_holding(&[1, 1, 2, 2]);
+    let grouping_units: Vec<grouping::GroupingUnit> = units
+        .iter()
+        .map(|unit| grouping::GroupingUnit {
+            key: *unit.normalized_content.as_bytes(),
+        })
+        .collect();
+    let edge = |a: usize, b: usize| grouping::SimilarityEdge {
+        a,
+        b,
+        similarity: 0.9,
+        breakdown: None,
+        class: CloneClass::Type2,
+        confidence: Confidence::High,
+    };
+    let mut set = grouping::group(
+        &grouping_units,
+        &[edge(0, 2), edge(1, 3)],
+        &grouping::GroupingConfig::default(),
+    );
+    assert_eq!(set.groups.len(), 2, "the fixture yields two groups");
+
+    merge_equal_identities(&mut set.groups, &units, &variant);
+
+    let ids: BTreeSet<CloneGroupFingerprint> = set
+        .groups
+        .iter()
+        .map(|group| group_fingerprint(group.clone_type, &group.members, &units, &variant))
+        .collect();
+    assert_eq!(ids.len(), set.groups.len(), "each id names one group");
+    assert_eq!(set.groups.len(), 1);
+    let group = &set.groups[0];
+    let mut members = group.members.clone();
+    members.sort_unstable();
+    assert_eq!(members, vec![0, 1, 2, 3], "every occurrence is kept");
+    assert_eq!(group.members[0], group.canonical, "the medoid stays first");
+    assert_eq!(group.medoid_similarities.len(), group.members.len());
 }

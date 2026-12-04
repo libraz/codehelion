@@ -277,7 +277,21 @@ pub(crate) fn spelled_for_a_command(path: &Path) -> String {
     let relative = std::env::current_dir()
         .ok()
         .and_then(|current| path.strip_prefix(current).ok().map(Path::to_path_buf));
-    relative.as_deref().unwrap_or(path).display().to_string()
+    quoted_for_a_shell(&relative.as_deref().unwrap_or(path).display().to_string())
+}
+
+/// `text` as one argument to a POSIX shell: unchanged when no character in it
+/// means anything to the shell, single-quoted otherwise.
+pub(crate) fn quoted_for_a_shell(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Renderable settings that explain the identity of a resolved build variant.
@@ -373,6 +387,61 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{build_variant_settings, civil_from_days, file_counts, rfc3339_now};
+
+    /// What a POSIX shell makes of `line`, split into arguments.
+    #[allow(clippy::disallowed_types)] // Reads the line back through a real shell.
+    #[cfg(unix)]
+    fn shell_words(line: &str) -> Vec<String> {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(r"printf '%s\n' {line}"))
+            .output()
+            .expect("run sh");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .expect("UTF-8 words")
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    /// A printed command is pasted into a shell, so every path in it has to
+    /// come back as the one argument it was.
+    #[cfg(unix)]
+    #[test]
+    fn every_path_in_a_replay_command_reads_back_as_one_argument() {
+        use super::{quoted_for_a_shell, replay_flags};
+
+        let paths = [
+            "/tmp/with space/repo",
+            "/tmp/it's here/audit.db",
+            "/tmp/$HOME;a&b|c`d`/codehelion.toml",
+            "/tmp/plain/audit.db",
+        ];
+        for path in paths {
+            assert_eq!(shell_words(&quoted_for_a_shell(path)), [path], "{path}");
+        }
+        let flags = replay_flags(
+            std::path::Path::new(paths[0]),
+            Some(std::path::Path::new(paths[2])),
+            Some(std::path::Path::new(paths[1])),
+            true,
+        );
+        assert_eq!(
+            shell_words(&flags),
+            [
+                "--path",
+                paths[0],
+                "--config",
+                paths[2],
+                "--db",
+                paths[1],
+                "--untrusted"
+            ],
+            "{flags}"
+        );
+        assert_eq!(quoted_for_a_shell(paths[3]), paths[3]);
+    }
 
     #[test]
     fn fresh_variant_settings_expose_the_compiler_inputs_that_define_identity() {

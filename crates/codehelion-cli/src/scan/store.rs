@@ -148,8 +148,13 @@ fn detection_config(cfg: &Config) -> Config {
 pub(crate) struct ReuseIdentity<'a> {
     /// Every `(component, version)` pair the run would be recorded under.
     pub(crate) detector_versions: &'a [(String, String)],
-    /// The baseline the run's findings were compared against, if any.
-    pub(crate) baseline_digest: Option<&'a str>,
+    /// Everything the run would report about itself beyond its findings,
+    /// the baseline it was compared against included.
+    pub(crate) summary: &'a SummaryRow,
+    /// How the effective configuration was selected.
+    pub(crate) config_source: &'a str,
+    /// The configuration file that supplied it, if one did.
+    pub(crate) config_path: Option<&'a str>,
     /// The tree the run read, by relative path and content hash.
     pub(crate) tree: &'a BTreeMap<String, String>,
     /// The compiler helpers the run would record; empty when none was asked.
@@ -226,8 +231,9 @@ fn compiler_row_key(outcome: &CompilerOutcome, helper: Option<(String, String)>)
 ///
 /// The candidate already agrees on root, configuration and build variant.
 /// This compares the rest of what decides the rows: the binary that wrote
-/// them, every detector version, the baseline, the tree, and what each helper
-/// answered about each unit. Every reuse path asks this one question, so no
+/// them, every detector version, where the configuration came from, the whole
+/// summary (the baseline and every exclusion count among it), the tree, and
+/// what each helper answered about each unit. Every reuse path asks this one question, so no
 /// path can replay a run another would refuse.
 ///
 /// # Errors
@@ -235,7 +241,10 @@ fn compiler_row_key(outcome: &CompilerOutcome, helper: Option<(String, String)>)
 /// Returns any error reading the candidate run.
 fn reusable_run(store: &Store, previous: i64, current: &ReuseIdentity<'_>) -> Result<bool> {
     let origin = store.run_origin(previous)?;
-    if origin.tool_version != env!("CARGO_PKG_VERSION") {
+    if origin.tool_version != env!("CARGO_PKG_VERSION")
+        || origin.config_source != current.config_source
+        || origin.config_path.as_deref() != current.config_path
+    {
         return Ok(false);
     }
     let mut detectors = current.detector_versions.to_vec();
@@ -244,10 +253,10 @@ fn reusable_run(store: &Store, previous: i64, current: &ReuseIdentity<'_>) -> Re
     if origin.detector_versions != detectors {
         return Ok(false);
     }
-    let same_baseline = store
+    let same_summary = store
         .run_summary_row(previous)?
-        .is_some_and(|stored| stored.baseline_digest.as_deref() == current.baseline_digest);
-    if !same_baseline || store.run_tree(previous)? != *current.tree {
+        .is_some_and(|stored| stored == *current.summary);
+    if !same_summary || store.run_tree(previous)? != *current.tree {
         return Ok(false);
     }
     let recorded_helpers: Vec<CompilerHelperKey> = store
@@ -403,7 +412,9 @@ pub(super) fn record_ranked(
         &variant.fingerprint(),
         &ReuseIdentity {
             detector_versions: &detector_versions,
-            baseline_digest: summary.baseline_digest.as_deref(),
+            summary,
+            config_source: &inputs.configuration.source,
+            config_path: inputs.configuration.path.as_deref(),
             tree: &current_tree,
             // A Fast run asks no compiler anything.
             compiler_helpers: &[],
@@ -781,7 +792,9 @@ mod tests {
                 &variant.fingerprint(),
                 &ReuseIdentity {
                     detector_versions: detectors,
-                    baseline_digest: None,
+                    summary: &SummaryRow::default(),
+                    config_source: "defaults",
+                    config_path: None,
                     tree: &tree,
                     compiler_helpers: &[],
                     compiler_units: &[],

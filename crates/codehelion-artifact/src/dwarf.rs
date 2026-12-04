@@ -12,6 +12,10 @@ const MAX_DWARF_DEBUG_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bounds on every structure derived from accepted debug bytes.
 ///
+/// One budget belongs to one parse call: members of an archive and the main
+/// file and companion of a linked image all draw from it, and what each spends
+/// is no longer available to the next.
+///
 /// Debug metadata describes address ranges and line-table rows far more
 /// compactly than the structures a reader builds from them, so a byte budget on
 /// the input alone leaves a small section free to expand into an unbounded
@@ -21,6 +25,13 @@ const MAX_DWARF_DEBUG_BYTES: u64 = 64 * 1024 * 1024;
 /// established so far.
 #[derive(Debug, Clone, Copy)]
 pub struct DwarfBudget {
+    /// Decompressed debug-section bytes accepted.
+    pub(crate) debug_bytes: u64,
+    /// Debug-information entries or PDB line rows visited, whether or not
+    /// they yield a frame.
+    pub(crate) entries: usize,
+    /// Bytes of distinct source paths interned.
+    pub(crate) path_bytes: usize,
     /// Retained subprogram address ranges.
     pub(crate) frames: usize,
     /// Retained line-table rows.
@@ -38,6 +49,15 @@ pub struct DwarfBudget {
 }
 
 impl DwarfBudget {
+    /// This build's bounds, none of them above `max_bytes`.
+    ///
+    /// The one place a parse call's budget is made. `u64::MAX` leaves the
+    /// defaults standing.
+    #[must_use]
+    pub fn within(max_bytes: u64) -> Self {
+        Self::default().bounded_by(max_bytes)
+    }
+
     /// The same bounds, none of them above the number of bytes the parse was
     /// given to read.
     ///
@@ -55,6 +75,9 @@ impl DwarfBudget {
     pub fn bounded_by(self, bytes: u64) -> Self {
         let bound = usize::try_from(bytes).unwrap_or(usize::MAX);
         Self {
+            debug_bytes: self.debug_bytes.min(bytes),
+            entries: self.entries.min(bound),
+            path_bytes: self.path_bytes.min(bound),
             frames: self.frames.min(bound),
             line_records: self.line_records.min(bound),
             frame_matches: self.frame_matches.min(bound),
@@ -69,6 +92,9 @@ impl DwarfBudget {
 impl Default for DwarfBudget {
     fn default() -> Self {
         Self {
+            debug_bytes: MAX_DWARF_DEBUG_BYTES,
+            entries: 64 * 1024 * 1024,
+            path_bytes: 64 * 1024 * 1024,
             frames: 250_000,
             line_records: 1_000_000,
             frame_matches: 1_000_000,
@@ -88,7 +114,7 @@ pub fn attach_dwarf_frames<S: BuildHasher>(
     file: &object::File<'_>,
     symbol_addresses: &HashMap<ArtifactFingerprint, (u64, u64), S>,
     ir: &mut ArtifactIr,
-    budget: DwarfBudget,
+    budget: &mut DwarfBudget,
 ) {
     attach_dwarf_frames_within(file, symbol_addresses, ir, budget);
 }
@@ -101,7 +127,7 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
     file: &object::File<'_>,
     symbol_addresses: &HashMap<ArtifactFingerprint, (u64, u64), S>,
     ir: &mut ArtifactIr,
-    budget: DwarfBudget,
+    budget: &mut DwarfBudget,
 ) {
     if !supports_address_join(file.kind()) {
         return;
@@ -110,9 +136,9 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
         Endianness::Little => RunTimeEndian::Little,
         Endianness::Big => RunTimeEndian::Big,
     };
-    let mut remaining_debug_bytes = MAX_DWARF_DEBUG_BYTES;
+    let mut remaining_debug_bytes = budget.debug_bytes;
     let mut debug_info_unreadable = false;
-    let Ok(sections) = DwarfSections::load(|id| {
+    let loaded = DwarfSections::load(|id| {
         let Some(section) = debug_section(file, id.name()) else {
             return Ok::<_, gimli::Error>(Vec::new());
         };
@@ -130,14 +156,16 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
         };
         remaining_debug_bytes -= data.len() as u64;
         Ok(data.into_owned())
-    }) else {
+    });
+    budget.debug_bytes = remaining_debug_bytes;
+    let Ok(sections) = loaded else {
         return;
     };
     ir.capabilities.debug_info_unreadable |= debug_info_unreadable;
     let dwarf = sections.borrow(|section| EndianSlice::new(section, endian));
     let mut frames = Vec::new();
     let mut line_records = Vec::new();
-    let mut line_paths = DwarfPathInterner::default();
+    let mut line_paths = DwarfPathInterner::with_limit(budget.path_bytes);
     let mut units = dwarf.units();
     'collect: loop {
         let header = match units.next() {
@@ -162,6 +190,11 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
                     break;
                 }
             };
+            if budget.entries == 0 {
+                ir.capabilities.debug_info_unreadable = true;
+                break 'collect;
+            }
+            budget.entries -= 1;
             let depth = entry.depth();
             if !matches!(
                 entry.tag(),
@@ -173,8 +206,12 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
                 ir.capabilities.debug_info_unreadable = true;
                 None
             });
-            let Some(frame) = frame.and_then(|frame| InternedFrame::intern(frame, &mut line_paths))
-            else {
+            let interned = frame.and_then(|frame| InternedFrame::intern(frame, &mut line_paths));
+            if line_paths.exhausted() {
+                ir.capabilities.debug_info_unreadable = true;
+                break 'collect;
+            }
+            let Some(frame) = interned else {
                 continue;
             };
             let Ok(mut ranges) = dwarf.die_ranges(&unit, entry) else {
@@ -191,10 +228,11 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
                     }
                 };
                 if range.begin < range.end {
-                    if frames.len() >= budget.frames {
+                    if budget.frames == 0 {
                         ir.capabilities.debug_info_unreadable = true;
                         break 'collect;
                     }
+                    budget.frames -= 1;
                     frames.push(DwarfFrame {
                         begin: range.begin,
                         end: range.end,
@@ -204,12 +242,8 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
                 }
             }
         }
-        let lines = line_frames(
-            &dwarf,
-            &unit,
-            &mut line_paths,
-            budget.line_records.saturating_sub(line_records.len()),
-        );
+        let lines = line_frames(&dwarf, &unit, &mut line_paths, budget.line_records);
+        budget.line_records = budget.line_records.saturating_sub(lines.frames.len());
         line_records.extend(lines.frames);
         if lines.unreadable || lines.truncated {
             ir.capabilities.debug_info_unreadable = true;
@@ -218,6 +252,7 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
             break 'collect;
         }
     }
+    budget.path_bytes = budget.path_bytes.saturating_sub(line_paths.bytes());
     if frames.is_empty() && line_records.is_empty() {
         return;
     }
@@ -229,6 +264,9 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
         .collect();
     symbols.sort_by_key(|(fingerprint, address, _)| (*address, *fingerprint));
     let frame_matches = frames_at_symbol_addresses(&frames, &symbols, budget.frame_matches);
+    budget.frame_matches = budget
+        .frame_matches
+        .saturating_sub(frame_matches.per_symbol.iter().map(Vec::len).sum());
     if frame_matches.truncated {
         ir.capabilities.debug_info_unreadable = true;
     }
@@ -316,6 +354,8 @@ fn attach_dwarf_frames_within<S: BuildHasher>(
                 .collect();
         }
     }
+    budget.inline_frames = remaining_frames;
+    budget.inline_source_bytes = remaining_source_bytes;
     ir.source_mappings
         .extend(source_paths.into_iter().map(|uri| ArtifactSourceMapping {
             uri: uri.to_owned(),
@@ -491,19 +531,57 @@ impl DwarfLineFrame {
 }
 
 /// Deduplicate resolved source paths while retaining compact line records.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct DwarfPathInterner {
     indexes: HashMap<String, usize>,
     values: Vec<String>,
+    /// Bytes of the distinct paths held.
+    bytes: usize,
+    /// Most bytes of distinct paths the interner may hold.
+    limit: usize,
+    /// A new path was refused because it would pass `limit`.
+    exhausted: bool,
+}
+
+impl Default for DwarfPathInterner {
+    fn default() -> Self {
+        Self::with_limit(usize::MAX)
+    }
 }
 
 impl DwarfPathInterner {
+    /// An interner that refuses new paths once `limit` bytes are held.
+    pub(crate) fn with_limit(limit: usize) -> Self {
+        Self {
+            indexes: HashMap::new(),
+            values: Vec::new(),
+            bytes: 0,
+            limit,
+            exhausted: false,
+        }
+    }
+
+    /// Bytes of the distinct paths held.
+    pub(crate) const fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Whether a path was refused for want of room.
+    pub(crate) const fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
     pub(crate) fn intern(&mut self, path: String) -> Option<u32> {
         if let Some(index) = self.indexes.get(&path) {
             return u32::try_from(*index).ok();
         }
         let index = self.values.len();
         let index = u32::try_from(index).ok()?;
+        if self.bytes.saturating_add(path.len()) > self.limit {
+            self.exhausted = true;
+            return None;
+        }
+        self.bytes += path.len();
         self.values.push(path.clone());
         self.indexes.insert(path, index as usize);
         Some(index)
@@ -592,6 +670,10 @@ fn line_frames<R: Reader>(
             directory.as_deref(),
             compilation_directory.as_deref(),
         )) else {
+            if paths.exhausted() {
+                collected.truncated = true;
+                break;
+            }
             continue;
         };
         if collected.frames.len() >= budget {
@@ -720,8 +802,8 @@ pub(crate) mod tests {
 
     use super::{
         DwarfBudget, DwarfFrame, DwarfLineFrame, DwarfPathInterner, InternedFrame,
-        attach_dwarf_frames_within, debug_section, file_index_value, frames_at_symbol_addresses,
-        resolve_source_path, supports_address_join,
+        MAX_DWARF_DEBUG_BYTES, attach_dwarf_frames_within, debug_section, file_index_value,
+        frames_at_symbol_addresses, resolve_source_path, supports_address_join,
     };
     use crate::{
         ArtifactBackend, ArtifactFingerprint, ArtifactFormat, ArtifactInlineFrame, ArtifactIr,
@@ -1132,7 +1214,13 @@ pub(crate) mod tests {
     }
 
     /// Attach a fixture's debug information under an explicit budget.
-    fn attach_within(fixture: &DwarfFixture, budget: DwarfBudget) -> ArtifactIr {
+    fn attach_within(fixture: &DwarfFixture, mut budget: DwarfBudget) -> ArtifactIr {
+        attach_sharing(fixture, &mut budget)
+    }
+
+    /// Attach a fixture's debug information, spending from a budget the
+    /// caller keeps for the next parse.
+    fn attach_sharing(fixture: &DwarfFixture, budget: &mut DwarfBudget) -> ArtifactIr {
         let bytes = fixture.build();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         let mut ir = ArtifactIr::empty(ArtifactFormat::Elf, &bytes);
@@ -1184,7 +1272,7 @@ pub(crate) mod tests {
                 &file,
                 &addresses,
                 &mut ir,
-                DwarfBudget {
+                &mut DwarfBudget {
                     inline_frames: 3,
                     ..DwarfBudget::default()
                 },
@@ -1249,7 +1337,7 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        attach_dwarf_frames_within(&file, &addresses, &mut ir, DwarfBudget::default());
+        attach_dwarf_frames_within(&file, &addresses, &mut ir, &mut DwarfBudget::default());
         ir
     }
 
@@ -1290,6 +1378,116 @@ pub(crate) mod tests {
                 .map(|line| ("/work/unit.c".to_owned(), Some(line), None))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// Parses that share a budget spend it down together, so a second parse
+    /// cannot rebuild what the first already used.
+    #[test]
+    fn parses_sharing_one_budget_spend_it_together() {
+        let fixture = DwarfFixture {
+            functions: 3,
+            subprograms: 0,
+            overlapping_ranges: false,
+            line_rows: 12,
+            distinct_row_lines: true,
+            second_source: None,
+        };
+        let mut budget = DwarfBudget {
+            line_records: 20,
+            ..DwarfBudget::default()
+        };
+
+        let first = attach_sharing(&fixture, &mut budget);
+        let second = attach_sharing(&fixture, &mut budget);
+
+        assert!(!first.capabilities.debug_info_unreadable);
+        assert_eq!(attached_frames(&first), 12);
+        assert!(second.capabilities.debug_info_unreadable);
+        assert_eq!(attached_frames(&second), 8);
+        assert_eq!(budget.line_records, 0);
+    }
+
+    /// The decompressed byte allowance follows the input ceiling, and a
+    /// section that does not fit is skipped and reported.
+    #[test]
+    fn the_input_ceiling_narrows_the_debug_bytes_accepted() {
+        let fixture = DwarfFixture {
+            functions: 3,
+            subprograms: 0,
+            overlapping_ranges: false,
+            line_rows: 12,
+            distinct_row_lines: true,
+            second_source: None,
+        };
+
+        let narrowed = attach_within(&fixture, DwarfBudget::within(8));
+
+        assert!(narrowed.capabilities.debug_info_unreadable);
+        assert_eq!(attached_frames(&narrowed), 0);
+        assert_eq!(DwarfBudget::within(8).debug_bytes, 8);
+        assert_eq!(
+            DwarfBudget::within(u64::MAX).debug_bytes,
+            MAX_DWARF_DEBUG_BYTES
+        );
+    }
+
+    /// Entries that yield no frame still cost work, and the walk stops at the
+    /// bound and reports it.
+    #[test]
+    fn the_entry_walk_stops_at_its_bound() {
+        let fixture = DwarfFixture {
+            functions: 3,
+            subprograms: 3,
+            overlapping_ranges: false,
+            line_rows: 12,
+            distinct_row_lines: false,
+            second_source: None,
+        };
+
+        let full = attach_within(&fixture, DwarfBudget::default());
+        let capped = attach_within(
+            &fixture,
+            DwarfBudget {
+                entries: 1,
+                ..DwarfBudget::default()
+            },
+        );
+
+        assert!(!full.capabilities.debug_info_unreadable);
+        assert!(capped.capabilities.debug_info_unreadable);
+    }
+
+    /// Interned path bytes are bounded, and a path past the bound is refused
+    /// and reported rather than copied.
+    #[test]
+    fn the_path_interner_refuses_paths_past_its_byte_limit() {
+        let mut paths = DwarfPathInterner::with_limit(10);
+
+        let kept = paths.intern("short".to_owned());
+        assert!(kept.is_some());
+        assert!(!paths.exhausted());
+        assert_eq!(paths.intern("short".to_owned()), kept);
+        assert_eq!(paths.intern("a-much-longer-path".to_owned()), None);
+        assert!(paths.exhausted());
+        assert_eq!(paths.bytes(), 5);
+
+        let fixture = DwarfFixture {
+            functions: 3,
+            subprograms: 0,
+            overlapping_ranges: false,
+            line_rows: 12,
+            distinct_row_lines: true,
+            second_source: None,
+        };
+        let capped = attach_within(
+            &fixture,
+            DwarfBudget {
+                path_bytes: 4,
+                ..DwarfBudget::default()
+            },
+        );
+        assert!(capped.capabilities.debug_info_unreadable);
+        assert_eq!(attached_frames(&capped), 0);
     }
 
     /// An input ceiling reaches the structures the input expands into.
@@ -1464,7 +1662,8 @@ pub(crate) mod tests {
             + budget.frame_matches * size_of::<usize>()
             + budget.symbol_candidates * size_of::<(isize, InternedFrame)>()
             + budget.inline_frames * size_of::<ArtifactInlineFrame>()
-            + budget.inline_source_bytes;
+            + budget.inline_source_bytes
+            + budget.path_bytes;
 
         assert!(size_of::<DwarfFrame>() <= 48);
         // A candidate carries no path of its own, so the candidate list of one

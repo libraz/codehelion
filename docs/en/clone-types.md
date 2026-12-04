@@ -9,7 +9,9 @@ classes are the standard three, measured after normalization.
 
 The same tokens. Comments and whitespace are removed before comparison, so a
 copy that has only been reflowed or commented is still Type-1, and a comment-only
-edit does not split one finding into two.
+edit does not split one finding into two. For a group whose scope is a whole
+unit, "the same" means its raw text is equal, name and signature included: two
+functions with equal bodies under different names are Type-2, not Type-1.
 
 Type-1 is the class a linker is most likely to have already folded, which is why
 a Type-1 finding is a maintainability statement rather than a size one. See
@@ -47,7 +49,9 @@ any more, and the gate that decides where that line falls is what
 ## What is compared
 
 The unit of comparison is a whole body — a function, a method — and, inside one,
-a run of statements. A group therefore either says "these two bodies are copies"
+a run of statements. A bare call statement directly in a block counts as a
+statement there; a call anywhere else is a condition or an operand and does not.
+A group therefore either says "these two bodies are copies"
 or "this run of statements repeats here", and the report distinguishes them.
 
 The smallest clone reported is set in tokens, not lines:

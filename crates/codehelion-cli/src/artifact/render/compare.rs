@@ -5,13 +5,13 @@ use codehelion_artifact::ownership::Ownership;
 use std::collections::HashMap;
 
 use super::{
-    counted, display_name, noun, render_fact_lines, render_omitted, signed_counted,
-    write_fact_columns,
+    containment_line, counted, display_name, noun, render_fact_lines, render_omitted,
+    signed_counted, write_fact_columns,
 };
 use crate::artifact::model::{
     ArtifactComparisonReport, AssumptionScope, COMPARE_CSV_HEADER, COMPARISON_FACTS,
-    OwnershipDeltaReport, StemDelta, SymbolDelta, compare_column, comparison_assumptions,
-    ownership_label, pairs_both_artifacts, symbol_change,
+    COMPARISON_SIZE_FACTS, CalibrationReport, OwnershipDeltaReport, StemDelta, SymbolDelta,
+    compare_column, comparison_assumptions, ownership_label, pairs_both_artifacts, symbol_change,
 };
 use crate::artifact::{Result, Write, csv, optional_f64};
 
@@ -22,6 +22,12 @@ pub(in crate::artifact) fn render_compare_csv(
     writeln!(out, "{}", COMPARE_CSV_HEADER.join(","))?;
     let mut summary = compare_csv_row(report, "summary");
     write_fact_columns(COMPARISON_FACTS, report, COMPARE_CSV_HEADER, &mut summary)?;
+    write_fact_columns(
+        COMPARISON_SIZE_FACTS,
+        report,
+        COMPARE_CSV_HEADER,
+        &mut summary,
+    )?;
     summary[compare_column::OUTSIDE_SYMBOLS_DELTA_BYTES] = report
         .ownership_deltas
         .outside_symbols_delta_bytes
@@ -74,24 +80,12 @@ pub(in crate::artifact) fn render_compare_csv(
             containment.worker_timeout_seconds.to_string();
         row[compare_column::WORKER_MEMORY_LIMIT_BYTES] =
             containment.worker_memory_limit_bytes.to_string();
+        row[compare_column::MAX_DEBUG_DERIVED_ITEMS] =
+            containment.max_debug_derived_items.to_string();
         write_compare_csv_row(out, &row)?;
     }
     if let Some(calibration) = &report.calibration {
-        let mut row = compare_csv_row(report, "calibration");
-        row[compare_column::ESTIMATED_REFACTOR_SAVINGS_BYTES] =
-            calibration.estimated_refactor_savings_bytes.0.to_string();
-        row[compare_column::VERIFIED_SAVINGS_BYTES] =
-            calibration.verified_savings_bytes.0.to_string();
-        row[compare_column::SOURCE_RUN] = calibration.source_run.to_string();
-        row[compare_column::CLONE_GROUP_FINGERPRINT]
-            .clone_from(&calibration.clone_group_fingerprint);
-        row[compare_column::ABSOLUTE_ERROR_BYTES] = calibration.absolute_error_bytes.to_string();
-        row[compare_column::RELATIVE_ERROR] = optional_f64(calibration.relative_error);
-        row[compare_column::ARTIFACT_ANALYSIS_ID] = calibration.artifact_analysis_id.to_string();
-        row[compare_column::MATCHING_ANALYSES] = calibration.matching_analyses.to_string();
-        calibration_record_label(calibration.already_recorded)
-            .clone_into(&mut row[compare_column::CALIBRATION_RECORD]);
-        write_compare_csv_row(out, &row)?;
+        write_compare_csv_row(out, &calibration_row(report, calibration))?;
     }
     // The build-condition warning keeps its own record, and the remaining
     // statements arrive as assumption records, so each is written once.
@@ -117,6 +111,26 @@ pub(in crate::artifact) fn render_compare_csv(
 }
 
 /// The CSV record for one changed symbol.
+/// The CSV record for a calibration recorded against this comparison.
+fn calibration_row(
+    report: &ArtifactComparisonReport,
+    calibration: &CalibrationReport,
+) -> Vec<String> {
+    let mut row = compare_csv_row(report, "calibration");
+    row[compare_column::ESTIMATED_REFACTOR_SAVINGS_BYTES] =
+        calibration.estimated_refactor_savings_bytes.0.to_string();
+    row[compare_column::VERIFIED_SAVINGS_BYTES] = calibration.verified_savings_bytes.0.to_string();
+    row[compare_column::SOURCE_RUN] = calibration.source_run.to_string();
+    row[compare_column::CLONE_GROUP_FINGERPRINT].clone_from(&calibration.clone_group_fingerprint);
+    row[compare_column::ABSOLUTE_ERROR_BYTES] = calibration.absolute_error_bytes.to_string();
+    row[compare_column::RELATIVE_ERROR] = optional_f64(calibration.relative_error);
+    row[compare_column::ARTIFACT_ANALYSIS_ID] = calibration.artifact_analysis_id.to_string();
+    row[compare_column::MATCHING_ANALYSES] = calibration.matching_analyses.to_string();
+    calibration_record_label(calibration.already_recorded)
+        .clone_into(&mut row[compare_column::CALIBRATION_RECORD]);
+    row
+}
+
 fn symbol_delta_row(report: &ArtifactComparisonReport, delta: &SymbolDelta) -> Vec<String> {
     let mut row = compare_csv_row(report, "symbol-delta");
     delta.kind.clone_into(&mut row[compare_column::CHANGE_KIND]);
@@ -179,14 +193,9 @@ pub(in crate::artifact) fn render_compare_text(
     out: &mut impl Write,
 ) -> Result<()> {
     render_fact_lines(COMPARISON_FACTS, report, out)?;
+    render_fact_lines(COMPARISON_SIZE_FACTS, report, out)?;
     if let Some(containment) = &report.containment {
-        writeln!(
-            out,
-            "untrusted containment: input {}, worker timeout {}s, worker memory {}",
-            counted(containment.max_input_bytes, "byte", "bytes"),
-            containment.worker_timeout_seconds,
-            counted(containment.worker_memory_limit_bytes, "byte", "bytes"),
-        )?;
+        writeln!(out, "{}", containment_line(containment))?;
     }
     // Every statement comes from one description of this comparison, and the
     // build-condition warning takes the line kept for it rather than being
@@ -302,7 +311,15 @@ pub(in crate::artifact) fn render_compare_text(
         .iter()
         .filter(|assumption| assumption.scope != AssumptionScope::BuildVariant)
     {
-        writeln!(out, "assumption: {}", assumption.text)?;
+        match assumption.scope {
+            AssumptionScope::BeforeSizes => {
+                writeln!(out, "before size assumption: {}", assumption.text)?;
+            }
+            AssumptionScope::AfterSizes => {
+                writeln!(out, "after size assumption: {}", assumption.text)?;
+            }
+            _ => writeln!(out, "assumption: {}", assumption.text)?,
+        }
     }
     Ok(())
 }

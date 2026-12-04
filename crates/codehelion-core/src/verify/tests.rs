@@ -176,6 +176,24 @@ fn identical_units_are_a_type1_clone() {
 }
 
 #[test]
+fn equal_statements_in_units_of_different_text_are_not_type1() {
+    // The aligned statements agree token for token, but the units' raw
+    // content does not: the difference sits outside every statement, in a
+    // signature or a tail expression, and Type-1 claims the whole unit.
+    let stmts = statements(&[(3, &["if", "x"]), (12, &["let", "y"])]);
+    let feats = features(counts(4), &[1, 2, 3], 9, &["push", "len"]);
+    let a = stmts.view(&feats);
+    let b = UnitView {
+        content: FragmentFingerprint::from_bytes([0xAB; 16]),
+        ..a
+    };
+    let verdict = verify(&a, &b, &VerifyConfig::default());
+    assert!((verdict.breakdown.lexical - 1.0).abs() < 1e-9);
+    assert!((verdict.breakdown.structural - 1.0).abs() < 1e-9);
+    assert_eq!(verdict.class, Some(CloneClass::Type2));
+}
+
+#[test]
 fn low_lexical_structural_match_is_not_a_type2_clone() {
     let a = statements(&[(3, &["if", "acc"]), (12, &["let", "count"])]);
     let b = statements(&[(3, &["if", "state"]), (12, &["let", "seen"])]);

@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
 use codehelion_core::clone_class::CloneScope;
-use codehelion_core::engine;
 use codehelion_core::grouping::StructuralGroup;
 use codehelion_core::stable_id::{self, CloneGroupFingerprint};
 use codehelion_core::structural::GroupDetail;
@@ -19,8 +18,8 @@ use codehelion_store::snapshot::{
 use crate::report;
 use crate::scan::shared;
 use crate::scan::structural::reporting::{
-    member_hosts, occurrence_hosts, pair_members, ranks_after, ranks_within_host,
-    split_pair_identifier_jaccard, weakest_breakdown,
+    member_hosts, occurrence_hosts, pair_members, ranks_after, ranks_within_host, region_entropy,
+    split_pair_identifier_jaccard, unit_entropy, weakest_breakdown,
 };
 use crate::scan::structural::{
     REGION_SIMILARITY, ReportInputs, aggregate_test_code_evidence, region_identifier_jaccard,
@@ -253,15 +252,14 @@ pub(super) fn unit_group_row(
 ) -> Result<GroupRow> {
     let group = &inputs.analysis.groups.groups[index];
     let detail = &inputs.analysis.details[index];
-    let medoid = &inputs.analysis.units[group.canonical];
-    let medoid_tokens = inputs.unit_tokens(medoid);
+    let entropy = unit_entropy(inputs, &group.members);
     let mut row = shared::stored_group(shared::StoredGroupCore {
         fingerprint: detail.fingerprint,
         clone_type: group.clone_type,
         scope: CloneScope::Unit,
         statements: None,
         score: group.min_pairwise,
-        entropy_bits: engine::content_entropy_bits(medoid_tokens, inputs.literals),
+        entropy_bits: entropy.bits,
         suppressed_by: inputs.group_suppressed[index],
         ranked_down: recorded_ranked_down(ranking, &detail.fingerprint.to_hex())?,
         priority: recorded_ranking(ranking, &detail.fingerprint.to_hex())?,
@@ -276,7 +274,7 @@ pub(super) fn unit_group_row(
     row.has_loop = Some(detail.body_materiality.has_loop);
     row.has_dynamic_allocation = Some(detail.body_materiality.has_dynamic_allocation);
     row.call_count = Some(detail.body_materiality.call_count);
-    row.suppress_reason = inputs.entropy_suppress_reason(row.entropy_bits, medoid_tokens.len());
+    row.suppress_reason = inputs.entropy_suppress_reason(entropy);
     Ok(row)
 }
 
@@ -306,9 +304,6 @@ pub(super) fn recorded_ranked_down(
     )
 }
 
-/// One duplicated run as a store row. Its entropy is measured over the
-/// canonical occurrence's own tokens, not its host unit's: the run is the
-/// content the group is about.
 /// One verified pair no group could hold, as a recorded group of two.
 pub(super) fn split_pair_row(
     inputs: &ReportInputs<'_>,
@@ -317,8 +312,8 @@ pub(super) fn split_pair_row(
     ranking: &BTreeMap<&str, (&report::Priority, bool)>,
 ) -> Result<GroupRow> {
     let pair = &inputs.analysis.unrepresented[index];
-    let canonical = &inputs.analysis.units[pair.canonical];
-    let canonical_tokens = inputs.unit_tokens(canonical);
+    let members = pair_members(pair);
+    let entropy = unit_entropy(inputs, &members);
     let test_code_evidence =
         aggregate_test_code_evidence(inputs.analysis, pair.members.iter().copied());
     let mut row = shared::stored_group(shared::StoredGroupCore {
@@ -327,11 +322,11 @@ pub(super) fn split_pair_row(
         scope: CloneScope::Unit,
         statements: None,
         score: pair.similarity,
-        entropy_bits: engine::content_entropy_bits(canonical_tokens, inputs.literals),
+        entropy_bits: entropy.bits,
         suppressed_by: inputs.pair_suppressed[index],
         ranked_down: recorded_ranked_down(ranking, &pair.fingerprint.to_hex())?,
         priority: recorded_ranking(ranking, &pair.fingerprint.to_hex())?,
-        members: unit_member_rows(inputs, host_index, &pair.fingerprint, &pair_members(pair)),
+        members: unit_member_rows(inputs, host_index, &pair.fingerprint, &members),
     });
     row.test_code = test_code_evidence.is_some();
     row.test_code_evidence = test_code_evidence;
@@ -350,10 +345,13 @@ pub(super) fn split_pair_row(
     });
     row.identifier_jaccard = split_pair_identifier_jaccard(inputs, pair);
     row.width_family = pair.width_family;
-    row.suppress_reason = inputs.entropy_suppress_reason(row.entropy_bits, canonical_tokens.len());
+    row.suppress_reason = inputs.entropy_suppress_reason(entropy);
     Ok(row)
 }
 
+/// One duplicated run as a store row. Its entropy is measured over the
+/// occurrences' own tokens, not their host units': the run is the content the
+/// group is about.
 pub(super) fn region_row(
     inputs: &ReportInputs<'_>,
     index: usize,
@@ -363,19 +361,14 @@ pub(super) fn region_row(
     let region = &inputs.analysis.regions[inputs.regions.reported[index]];
     let ranks = ranks_within_host(occurrence_hosts(&inputs.analysis.units, region));
     let test_code_evidence = region_test_code_evidence(inputs.analysis, region);
-    let canonical = region
-        .occurrences
-        .first()
-        .map_or_else(Vec::new, |occurrence| {
-            inputs.region_tokens(occurrence).to_vec()
-        });
+    let entropy = region_entropy(inputs, region);
     let mut row = shared::stored_group(shared::StoredGroupCore {
         fingerprint: region.fingerprint,
         clone_type: region.clone_type,
         scope: CloneScope::Fragment,
         statements: Some(region.statements),
         score: REGION_SIMILARITY,
-        entropy_bits: engine::content_entropy_bits(&canonical, inputs.literals),
+        entropy_bits: entropy.bits,
         suppressed_by: inputs.region_suppressed[index],
         ranked_down: recorded_ranked_down(ranking, &region.fingerprint.to_hex())?,
         priority: recorded_ranking(ranking, &region.fingerprint.to_hex())?,
@@ -406,7 +399,7 @@ pub(super) fn region_row(
     });
     row.test_code = test_code_evidence.is_some();
     row.test_code_evidence = test_code_evidence;
-    row.suppress_reason = inputs.entropy_suppress_reason(row.entropy_bits, canonical.len());
+    row.suppress_reason = inputs.entropy_suppress_reason(entropy);
     row.identifier_jaccard = region_identifier_jaccard(inputs, region);
     Ok(row)
 }

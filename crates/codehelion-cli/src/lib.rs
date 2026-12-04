@@ -13,7 +13,8 @@
 //!
 //! `run` returns an [`Outcome`] that maps to a process exit code: `0` on
 //! success (whether or not findings were reported), and [`EXIT_FINDINGS`] when
-//! a scan reported findings and `--fail-on-findings` was set. An error maps to
+//! a scan reported findings and `--fail-on-findings` was set, or a `guard` run
+//! found an asymmetry and `--deny-asymmetric` was set. An error maps to
 //! [`EXIT_USAGE`] when it is a [`UsageError`] — the same code `clap` uses for
 //! the rejections it makes itself — and to `1` otherwise; see
 //! [`error_exit_code`].
@@ -56,7 +57,8 @@ pub(crate) mod provenance;
 /// Digits in a full stable id.
 const FULL_ID_CHARS: usize = 32;
 
-/// Exit code returned when a scan reports findings and gating is requested.
+/// Exit code returned when a scan reports findings (`--fail-on-findings`) or
+/// `guard` finds an asymmetry (`--deny-asymmetric`) and gating is requested.
 pub const EXIT_FINDINGS: u8 = 3;
 
 /// Exit code returned when the command line was invalid.
@@ -103,7 +105,8 @@ pub fn error_exit_code(error: &anyhow::Error) -> ExitCode {
 pub enum Outcome {
     /// The command completed; exit `0`.
     Success,
-    /// A scan reported findings and `--fail-on-findings` was set; exit
+    /// A scan reported findings and `--fail-on-findings` was set, or `guard`
+    /// found an asymmetry and `--deny-asymmetric` was set; exit
     /// [`EXIT_FINDINGS`].
     FindingsPresent,
 }
@@ -306,6 +309,9 @@ fn configured_helper_path<'a>(name: &str, helpers: &'a config::Helpers) -> Optio
 /// Refuse what the scan command line alone decides is unusable, before
 /// anything is read or recorded.
 fn validate_args(args: &ScanArgs) -> Result<()> {
+    if args.jobs == Some(0) {
+        usage_bail!("--jobs must be at least 1");
+    }
     scan::check_mode_flags(args.mode.into(), scan::ModeBoundFlags::of_scan(args))?;
     // Output choices that would only fail once the report is rendered.
     scan::validate_report_output(&scan::ReportOutput::of_scan(args))?;
@@ -316,6 +322,14 @@ fn validate_args(args: &ScanArgs) -> Result<()> {
         usage_bail!(
             "--helper has nothing to act on in {} mode, which reads source \
              without a compiler helper; it applies to --mode semantic",
+            args.mode.name()
+        );
+    }
+    // Only semantic analysis reads a compilation database.
+    if args.compile_commands.is_some() && args.mode != Mode::Semantic {
+        usage_bail!(
+            "--compile-commands has nothing to act on in {} mode, which reads source \
+             without a compilation database; it applies to --mode semantic",
             args.mode.name()
         );
     }

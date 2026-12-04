@@ -255,7 +255,10 @@ impl Supervisor {
                         // cannot survive, so it is the unit that is set aside,
                         // under what it did rather than under a later guess.
                         let reason = explained.reason;
-                        self.poisoned.insert(unit.clone(), explained);
+                        // An exhausted budget says nothing about this unit.
+                        if !matches!(second, HelperError::RestartBudgetExhausted { .. }) {
+                            self.poisoned.insert(unit.clone(), explained);
+                        }
                         self.helper = None;
                         Analysis::Missing(reason)
                     }
@@ -323,11 +326,14 @@ impl Supervisor {
         if self.helper.is_none() {
             if self.started {
                 if self.consecutive_restarts >= self.max_restarts {
+                    let error = HelperError::RestartBudgetExhausted {
+                        last_failure: self.last_failure.clone(),
+                    };
                     self.given_up = Some(Explained {
-                        reason: Unavailability::RestartBudgetExhausted,
-                        diagnostics: self.last_failure.clone(),
+                        reason: unavailability(&error),
+                        diagnostics: explanation(&error),
                     });
-                    return Ok(Analysis::Missing(Unavailability::RestartBudgetExhausted));
+                    return Err(error);
                 }
                 self.restarts = self.restarts.saturating_add(1);
                 self.consecutive_restarts = self.consecutive_restarts.saturating_add(1);
@@ -379,15 +385,12 @@ mod tests {
     use super::*;
     use crate::client::DEFAULT_TIMEOUT;
 
-    /// A unit reported under an exhausted restart budget must still carry the
-    /// explanation for what spent it.
+    /// Every unit reported under an exhausted restart budget, the one that
+    /// trips it included, carries the explanation for what spent it.
     ///
-    /// `attempt` decides a budget is exhausted before it ever spawns a
-    /// process, so the crash that actually spent the budget is reproduced
-    /// through `explained` — the same private path a real dying helper goes
-    /// through — rather than through a real subprocess. `diagnostics` is then
-    /// cleared exactly as `analyze_with_command_and_boundary` clears it at the
-    /// start of the next unit's call, before that unit's own attempt runs.
+    /// The crash that spent the budget is reproduced through `explained`, the
+    /// same private path a real dying helper goes through, and `diagnostics`
+    /// is cleared as the start of the next unit's call clears it.
     #[test]
     fn a_unit_that_exhausts_the_restart_budget_still_names_why() {
         let mut supervisor = Supervisor::new(PathBuf::from("unused"), Vec::new(), DEFAULT_TIMEOUT)
@@ -404,28 +407,33 @@ mod tests {
             file: "src/after.rs".into(),
             variant: "variant-0".into(),
         };
-        let outcome = supervisor
-            .attempt(&next, None, None, &[])
-            .expect("giving up is an answer, not a failure");
+        let outcome = supervisor.analyze(&next, &[]);
         assert_eq!(
             outcome,
             Analysis::Missing(Unavailability::RestartBudgetExhausted)
         );
-        let given_up = supervisor
-            .given_up
-            .as_ref()
-            .expect("the run recorded what stopped it");
+        let triggering = supervisor.take_diagnostics();
         assert!(
-            !given_up.diagnostics.is_empty(),
-            "a unit reported under an exhausted budget carried no explanation"
+            triggering.iter().any(|line| line.contains("src/broken.rs")),
+            "the unit that tripped the budget lost the crash that spent it: {triggering:?}"
         );
         assert!(
-            given_up
-                .diagnostics
-                .iter()
-                .any(|line| line.contains("src/broken.rs")),
-            "the explanation lost the crash that actually spent the budget: {:?}",
-            given_up.diagnostics
+            !supervisor.has_set_aside(&next),
+            "an exhausted budget says nothing about the unit"
+        );
+
+        let later = UnitRef {
+            file: "src/later.rs".into(),
+            ..next
+        };
+        assert_eq!(
+            supervisor.analyze(&later, &[]),
+            Analysis::Missing(Unavailability::RestartBudgetExhausted)
+        );
+        let said = supervisor.take_diagnostics();
+        assert!(
+            said.iter().any(|line| line.contains("src/broken.rs")),
+            "a later unit lost the crash that spent the budget: {said:?}"
         );
     }
 }

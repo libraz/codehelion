@@ -43,7 +43,7 @@ codehelion seam --suggest             # candidates from co-change alone
 codehelion seam --no-record           # measured, and not kept
 codehelion guard                      # the working tree against the ledger
 codehelion guard --since v0.4.0       # a revision range instead
-codehelion guard --paths crates/codehelion-frontend-c/src/lex.rs
+codehelion guard --paths crates/codehelion-frontend-c/src/lexer.rs
 codehelion guard --deny-asymmetric    # exit 3 on an asymmetric change
 ```
 
@@ -122,6 +122,9 @@ the next run its comparison point and nothing else: the report still goes out, a
 the failure is a warning on the error stream the way a shallow history is. The
 counts are the answer the run was for.
 
+A shallow clone's evaluation is not recorded either: its range is cut by somebody
+else's depth setting, which is the same shortened question as `--until`.
+
 `history` and `guard` open no database at all. `history` reports the extent of a
 range rather than anything about the code in it, and `guard` judges the change in
 front of it, which the ledger and the working tree answer between them. Requiring
@@ -174,6 +177,14 @@ is what holds the guard's subject still while the history keeps growing.
   computed under and the first and last commit of the range it read; `history`
   carries the range. Without those, a number that moved cannot be told from a
   setting that moved.
+- The digest recorded with an evaluation covers only `breach-window` and
+  `history-limit`, the settings its counts depend on; the thresholds only
+  `--suggest` reads do not end the comparison. A `since` line compares an
+  evaluation with an earlier one only when both carry that digest and the same
+  first commit.
+- `seam` and `seam --suggest` JSON carry `shallow`, whether the history was cut by
+  a shallow clone. `guard` JSON carries `changed_paths` as `null` for an empty
+  ledger, where the change was not read.
 
 ## What the history has to be
 

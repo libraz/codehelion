@@ -71,7 +71,7 @@ on directly.
 Before the edit rather than after it,
 
 ```sh
-codehelion guard --paths crates/codehelion-frontend-c/src/lex.rs
+codehelion guard --paths crates/codehelion-frontend-c/src/lexer.rs
 ```
 
 names the members that would have to move with the file in front of you.

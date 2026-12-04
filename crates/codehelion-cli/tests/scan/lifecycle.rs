@@ -83,12 +83,13 @@ fn persistence_failure_still_emits_a_fast_or_structural_json_report() {
         assert!(initial.status.success(), "{mode}: {initial:?}");
         let database = dir.path().join(".codehelion/audit.db");
         let connection = Connection::open(&database).expect("open initialized SQLite database");
+        // An exhausted run-id sequence fails the next run insert; a planted
+        // trigger would be refused before the scan got that far.
         connection
             .execute_batch(
-                "CREATE TRIGGER force_scan_insert BEFORE INSERT ON scan_run
-                 BEGIN SELECT RAISE(FAIL, 'forced persistence failure'); END;",
+                "UPDATE sqlite_sequence SET seq = 9223372036854775807 WHERE name = 'scan_run';",
             )
-            .expect("install deterministic persistence trigger");
+            .expect("exhaust the run-id sequence");
         let before: i64 = connection
             .query_row("SELECT COUNT(*) FROM scan_run", [], |row| row.get(0))
             .expect("count initial scan runs");
@@ -126,7 +127,7 @@ fn persistence_failure_still_emits_a_fast_or_structural_json_report() {
         let stderr = String::from_utf8_lossy(&failed.stderr);
         let warning = "warning: this run was not recorded (";
         assert_eq!(stderr.matches(warning).count(), 1, "{stderr}");
-        assert!(stderr.contains("forced persistence failure"), "{stderr}");
+        assert!(stderr.contains("database or disk is full"), "{stderr}");
         assert!(
             !stderr.contains("hint: "),
             "persistence failure is not analysis: {stderr}"
@@ -417,17 +418,24 @@ fn a_replay_nominates_the_occurrence_the_scan_nominated() {
         nominated(&renamed),
         "a rename keeps every group's nominated finding id, even where byte-identical files trade which of them holds it"
     );
-    assert_eq!(
-        canonical_members(&scanned)
-            .values()
-            .find(|canonical| canonical.starts_with("src/c.rs "))
-            .expect("the renamed copy is nominated in its group"),
-        canonical_members(&renamed)
-            .values()
-            .find(|canonical| canonical.starts_with("src/c.rs "))
-            .expect("and still is after the rename"),
-        "an occurrence whose content no other member shares keeps its file as well"
-    );
+    // Only byte-identical files may trade the nomination; any other occurrence
+    // keeps its file, whichever one the identities happen to nominate.
+    let file_of = |canonical: &String| {
+        canonical
+            .split_once(' ')
+            .map(|(file, _)| file.to_string())
+            .expect("file and finding id")
+    };
+    let identical = ["src/a.rs", "src/b.rs", "src/z.rs"];
+    let after = canonical_members(&renamed);
+    for (group, canonical) in canonical_members(&scanned) {
+        let was = file_of(&canonical);
+        let now = file_of(after.get(&group).expect("the group survives the rename"));
+        assert!(
+            now == was || (identical.contains(&was.as_str()) && identical.contains(&now.as_str())),
+            "an occurrence whose content no other member shares keeps its file: {was} became {now}"
+        );
+    }
 }
 
 /// Every command that reads the scan database resolves the selected repository
@@ -745,9 +753,13 @@ fn a_failed_seam_read_is_named_and_leaves_the_rest_of_the_report() {
         })
         .expect("record a seam run");
     drop(store);
+    // A seam id that is not UTF-8 fails the seam read alone; a renamed table
+    // would be refused when the database is opened.
     rewrite_recorded_runs(
         dir.path(),
-        "ALTER TABLE seam_run_entry RENAME TO seam_run_entry_unreadable",
+        "INSERT INTO seam_run_entry
+             (seam_run_id, ordinal, seam_id, members, asymmetric_changes, breaches, findings)
+         SELECT id, 0, CAST(x'ff' AS TEXT), 'src/**', 0, 0, 0 FROM seam_run",
     );
 
     for args in [

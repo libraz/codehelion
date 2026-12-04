@@ -33,10 +33,16 @@ impl Store {
                    AND r.analysis_mode = ?2
                    AND v.variant_fingerprint = ?3
                    AND r.status = 'completed'
+                   AND r.id > ?4
                  ORDER BY {SCAN_RUN_RECENCY}
                  LIMIT 1",
                 ),
-                params![root_path, analysis_mode, variant_fingerprint],
+                params![
+                    root_path,
+                    analysis_mode,
+                    variant_fingerprint,
+                    self.history_floor().scan_run
+                ],
                 |row| {
                     Ok(RunSummary {
                         id: row.get(0)?,
@@ -75,8 +81,14 @@ impl Store {
                  WHERE r.root_path = ?1
                    AND r.analysis_mode = ?2
                    AND v.variant_fingerprint = ?3
-                   AND r.status = 'completed'",
-            params![root_path, analysis_mode, variant_fingerprint],
+                   AND r.status = 'completed'
+                   AND r.id > ?4",
+            params![
+                root_path,
+                analysis_mode,
+                variant_fingerprint,
+                self.history_floor().scan_run
+            ],
             |row| row.get(0),
         )?;
         Ok(u64::try_from(count).unwrap_or(0))
@@ -109,10 +121,16 @@ impl Store {
                    AND r.config_hash = ?2
                    AND v.variant_fingerprint = ?3
                    AND r.status = 'completed'
+                   AND r.id > ?4
                  ORDER BY {SCAN_RUN_RECENCY}
                  LIMIT 1",
                 ),
-                params![root_path, config_hash, variant_fingerprint],
+                params![
+                    root_path,
+                    config_hash,
+                    variant_fingerprint,
+                    self.history_floor().scan_run
+                ],
                 |row| {
                     Ok(RunSummary {
                         id: row.get(0)?,
@@ -196,10 +214,11 @@ impl Store {
                         (SELECT COUNT(*) FROM clone_group g WHERE g.scan_run_id = r.id)
                  FROM scan_run r
                  WHERE r.status = 'completed'
+                   AND r.id > ?1
                  ORDER BY {SCAN_RUN_RECENCY}
                  LIMIT 1",
                 ),
-                [],
+                params![self.history_floor().scan_run],
                 |row| {
                     Ok(RunSummary {
                         id: row.get(0)?,
@@ -220,8 +239,21 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns any underlying database error.
+    /// Returns [`StoreError::RunNotCompleted`] for a running or failed run,
+    /// or any underlying database error.
     pub fn run_summary(&self, run_id: i64) -> Result<Option<RunSummary>, StoreError> {
+        let held = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM scan_run WHERE id = ?1",
+                params![run_id],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if held.is_none() {
+            return Ok(None);
+        }
+        self.ensure_completed_run(run_id)?;
         self.conn
             .query_row(
                 "SELECT r.id, r.root_path, r.tool_version, r.analysis_mode,
@@ -258,6 +290,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_tree(&self, run_id: i64) -> Result<BTreeMap<String, String>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT relative_path, content_hash FROM scanned_file
              WHERE scan_run_id = ?1
@@ -294,10 +327,15 @@ impl Store {
                  WHERE r.root_path = ?1
                    AND (?2 IS NULL OR v.variant_fingerprint = ?2)
                    AND r.status = 'completed'
+                   AND r.id > ?3
                  ORDER BY {SCAN_RUN_RECENCY}
                  LIMIT 1",
                 ),
-                params![root_path, variant_fingerprint],
+                params![
+                    root_path,
+                    variant_fingerprint,
+                    self.history_floor().scan_run
+                ],
                 |row| row.get(0),
             )
             .optional()?)
@@ -309,6 +347,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_language_counts(&self, run_id: i64) -> Result<BTreeMap<String, u64>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT language, count(*) FROM scanned_file
              WHERE scan_run_id = ?1 GROUP BY language ORDER BY language",
@@ -375,11 +414,14 @@ impl Store {
                   ON other.root_path = run.root_path
                  AND other.started_at = run.started_at
                  AND other.status = 'completed'
+                 AND (other.id > ?2 OR other.id = run.id)
              WHERE run.id = ?1
              ORDER BY other.id ASC",
         )?;
         let ids = statement
-            .query_map(params![run_id], |row| row.get::<_, i64>(0))?
+            .query_map(params![run_id, self.history_floor().scan_run], |row| {
+                row.get::<_, i64>(0)
+            })?
             .collect::<Result<Vec<_>, _>>()?;
         drop(statement);
         ids.into_iter().map(|id| self.run_origin(id)).collect()
@@ -509,6 +551,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn preceding_compatible_run(&self, run_id: i64) -> Result<Option<i64>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         self.conn
             .query_row(
                 &format!(
@@ -520,11 +563,12 @@ impl Store {
                      AND r.build_variant_id = current.build_variant_id
                      AND r.status = 'completed'
                      AND (r.started_at, r.id) < (current.started_at, current.id)
+                     AND r.id > ?2
                  WHERE current.id = ?1
                  ORDER BY {SCAN_RUN_RECENCY}
                  LIMIT 1",
                 ),
-                params![run_id],
+                params![run_id, self.history_floor().scan_run],
                 |row| row.get(0),
             )
             .optional()

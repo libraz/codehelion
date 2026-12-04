@@ -79,7 +79,7 @@ pub struct Sibling {
 pub struct SiblingSimilarity {
     /// Composite-weight recipe used for the comparison.
     pub weight_version: String,
-    /// Verbatim agreement of aligned statements' leading tokens.
+    /// Verbatim token agreement over the whole span of aligned statements.
     pub lexical: f64,
     /// Rename-invariant structural agreement.
     pub structural: f64,

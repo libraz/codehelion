@@ -131,7 +131,7 @@ fn the_pipeline_counts_cover_the_stages_the_ceiling_stopped() {
     // it is outside both sides of the ratio.
     assert_eq!(counted.truncated_stage_examined_pairs, 40);
     assert_eq!(counted.skipped_pairs, 60);
-    assert!(counted.search_truncated);
+    assert_eq!(counted.search_complete, GateOutcome::Unmet);
 }
 
 /// A run no allowance cut short has no cut-short stage, so the count is zero
@@ -152,7 +152,7 @@ fn a_complete_run_has_no_cut_stage_to_count() {
         }
     });
     let counted = count_pipeline(&report);
-    assert!(!counted.search_truncated);
+    assert_eq!(counted.search_complete, GateOutcome::Met);
     assert_eq!(
         (
             counted.truncated_stage_examined_pairs,
@@ -169,7 +169,7 @@ fn a_complete_run_has_no_cut_stage_to_count() {
         lines: counted.lines,
         truncated_stage_examined_pairs: counted.truncated_stage_examined_pairs,
         skipped_pairs: counted.skipped_pairs,
-        search_truncated: counted.search_truncated,
+        search_complete: counted.search_complete,
         summary: String::new(),
     };
     assert!(measured.truncation_share().abs() < f64::EPSILON);
@@ -192,7 +192,7 @@ fn measurement(
         lines,
         truncated_stage_examined_pairs: 1_000,
         skipped_pairs: skipped,
-        search_truncated,
+        search_complete: GateOutcome::from_search_truncated(Some(search_truncated)),
         summary: String::new(),
     }
 }
@@ -259,7 +259,7 @@ fn a_non_pair_ceiling_is_still_an_incomplete_search() {
         }
     });
     let counted = count_pipeline(&report);
-    assert!(counted.search_truncated);
+    assert_eq!(counted.search_complete, GateOutcome::Unmet);
     assert_eq!(
         (
             counted.truncated_stage_examined_pairs,
@@ -273,7 +273,7 @@ fn a_non_pair_ceiling_is_still_an_incomplete_search() {
         Some(1),
         100_000,
         0,
-        counted.search_truncated,
+        counted.search_complete == GateOutcome::Unmet,
     ));
     assert_eq!(missed.len(), 1, "{missed:?}");
     assert!(missed[0].contains("resource ceiling"));
@@ -325,4 +325,28 @@ fn store_insert_measurement_writes_real_rows() {
     let store = Store::open(&dir.path().join("store-bench.db")).unwrap();
     let run = store.latest_run().unwrap().expect("run recorded");
     assert_eq!(store.run_groups(run.id).unwrap().len(), 20);
+}
+
+/// A target nobody measured is not a target met: an unreadable peak-memory
+/// line or a report without a completeness flag must fail the check.
+#[test]
+fn an_unmeasured_target_is_a_shortfall_not_a_pass() {
+    let slo = Slo::for_lines(1_000_000);
+    let no_memory = measurement(5, None, 1_000_000, 0, false);
+    assert_eq!(slo.memory(&no_memory), GateOutcome::Unmeasured);
+    let missed = slo.shortfalls(&no_memory);
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("not measured"), "{missed:?}");
+
+    let mut no_flag = measurement(5, Some(1), 1_000_000, 0, false);
+    no_flag.search_complete = GateOutcome::Unmeasured;
+    let missed = slo.shortfalls(&no_flag);
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    assert!(missed[0].contains("did not say"), "{missed:?}");
+
+    let report = serde_json::json!({"summary": {"lines": 10, "funnel": []}});
+    assert_eq!(
+        count_pipeline(&report).search_complete,
+        GateOutcome::Unmeasured
+    );
 }

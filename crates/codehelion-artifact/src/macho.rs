@@ -4,7 +4,7 @@
 //! executes the inspected artifact. It deliberately records only container
 //! facts; DWARF and dSYM source locations remain a correlation-layer concern.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identity::assign_identities;
 use crate::native::{
@@ -90,7 +90,7 @@ impl MachOBackend {
             bytes,
             debug_companion,
             architecture,
-            crate::dwarf::DwarfBudget::default(),
+            crate::dwarf::DwarfBudget::within(u64::MAX),
         )
     }
 
@@ -109,7 +109,23 @@ impl MachOBackend {
         bytes: &[u8],
         debug_companion: Option<&[u8]>,
         architecture: Option<&str>,
-        budget: crate::dwarf::DwarfBudget,
+        mut budget: crate::dwarf::DwarfBudget,
+    ) -> Result<ArtifactIr, ArtifactError> {
+        self.parse_charged(bytes, debug_companion, architecture, &mut budget)
+    }
+
+    /// The same parse, spending from a budget the caller keeps, so several
+    /// parses can share one.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::parse_with_architecture`].
+    pub(crate) fn parse_charged(
+        self,
+        bytes: &[u8],
+        debug_companion: Option<&[u8]>,
+        architecture: Option<&str>,
+        budget: &mut crate::dwarf::DwarfBudget,
     ) -> Result<ArtifactIr, ArtifactError> {
         if !self.detects(bytes) {
             return Err(ArtifactError::WrongFormat {
@@ -244,7 +260,7 @@ fn fat_slice_with_architecture<'a, Fat: FatArch>(
                 [] => {
                     return Err(malformed(format!(
                         "fat Mach-O has no {requested} slice (available: {})",
-                        available.join(", ")
+                        listed_labels(&available)
                     )));
                 }
                 _ => {
@@ -257,7 +273,7 @@ fn fat_slice_with_architecture<'a, Fat: FatArch>(
         (_, None) => {
             return Err(malformed(format!(
                 "fat Mach-O has multiple architecture slices (available: {}); select one with --arch",
-                available.join(", ")
+                listed_labels(&available)
             )));
         }
     };
@@ -283,16 +299,38 @@ fn architecture_selector_matches(architecture: &str, selector: &str) -> bool {
     selector.split_once(':').map_or(selector, |(base, _)| base) == architecture
 }
 
+/// Most slice labels an error message lists.
+const MAX_LISTED_LABELS: usize = 16;
+
+/// Slice labels for a message, cut short so a file with a huge slice table
+/// cannot make the message as long as the table.
+fn listed_labels(labels: &[String]) -> String {
+    let shown = labels
+        .iter()
+        .take(MAX_LISTED_LABELS)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match labels.len().checked_sub(MAX_LISTED_LABELS) {
+        Some(more) if more > 0 => format!("{shown}, and {more} more"),
+        _ => shown,
+    }
+}
+
 fn fat_architecture_labels<Fat: FatArch>(arches: &[Fat]) -> Vec<String> {
     let bases: Vec<_> = arches
         .iter()
         .map(|arch| architecture_name(arch.architecture()))
         .collect();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for base in &bases {
+        *counts.entry(base.as_str()).or_default() += 1;
+    }
     arches
         .iter()
         .zip(&bases)
         .map(|(arch, base)| {
-            if bases.iter().filter(|other| *other == base).count() == 1 {
+            if counts.get(base.as_str()) == Some(&1) {
                 base.clone()
             } else {
                 format!("{base}:{}", arch.cpusubtype())
@@ -634,6 +672,28 @@ mod tests {
         assert!(error.to_string().contains("--arch"), "{error}");
         assert!(error.to_string().contains("x86_64"), "{error}");
         assert!(error.to_string().contains("aarch64"), "{error}");
+    }
+
+    /// Slice selection reads the table once and the message stays short.
+    #[test]
+    fn a_universal_file_with_a_huge_slice_table_is_rejected_with_a_short_message() {
+        let slices = 50_000_u32;
+        let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe];
+        bytes.extend(slices.to_be_bytes());
+        for subtype in 0..slices {
+            bytes.extend(0x0100_0007_u32.to_be_bytes());
+            bytes.extend(subtype.to_be_bytes());
+            bytes.extend([0_u8; 12]);
+        }
+
+        let error = MachOBackend
+            .parse(&bytes)
+            .expect_err("a table of slices is ambiguous without a selection");
+        let message = error.to_string();
+
+        assert!(message.contains("--arch"), "{message}");
+        assert!(message.contains("more"), "{message}");
+        assert!(message.len() < 1024, "{} bytes", message.len());
     }
 
     #[test]

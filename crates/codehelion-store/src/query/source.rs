@@ -19,6 +19,7 @@ impl Store {
     /// Returns an error when stored fingerprints cannot be represented by
     /// this build's stable fingerprint schema.
     pub fn source_units(&self, scan_run_id: i64) -> Result<Vec<SourceUnitIdentity>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT f.hash, bv.variant_fingerprint, u.file_path, u.name, u.unit_kind,
                     ROW_NUMBER() OVER (
@@ -91,6 +92,7 @@ impl Store {
         &self,
         scan_run_id: i64,
     ) -> Result<Vec<SourceFragmentIdentity>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT f.hash, m.finding_id, gf.hash, m.is_canonical, g.score,
                     bv.variant_fingerprint, r.file_path,
@@ -174,6 +176,7 @@ impl Store {
         &self,
         scan_run_id: i64,
     ) -> Result<Vec<SourceResolvedSymbol>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT s.name, COALESCE(s.definition_file, s.expansion_file),
                     COALESCE(s.definition_start_line, s.expansion_start_line),
@@ -269,6 +272,7 @@ impl Store {
         &self,
         scan_run_id: i64,
     ) -> Result<Vec<SourceResolvedCall>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT c.target_symbol, COALESCE(c.definition_file, c.expansion_file),
                     COALESCE(c.definition_start_line, c.expansion_start_line)
@@ -317,6 +321,7 @@ impl Store {
         &self,
         scan_run_id: i64,
     ) -> Result<Vec<SourceInstantiation>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT i.definition, i.artifact_match_key, i.instantiation_key, u.file_path,
                     COALESCE(i.definition_file, i.expansion_file),

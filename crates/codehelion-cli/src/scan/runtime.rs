@@ -48,9 +48,6 @@ pub(super) fn maximum_jobs() -> usize {
 /// Resolve the worker-thread count: flag over configuration over the number
 /// of available CPUs, with an explicit resource ceiling.
 pub(crate) fn effective_jobs(flag: Option<usize>, configured: Option<usize>) -> Result<usize> {
-    if flag == Some(0) {
-        usage_bail!("--jobs must be at least 1");
-    }
     match flag.or(configured) {
         Some(0) => bail!("jobs must be at least 1"),
         Some(jobs) => Ok(jobs.min(maximum_jobs())),

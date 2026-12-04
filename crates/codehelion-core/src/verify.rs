@@ -239,7 +239,7 @@ impl Confidence {
 /// replacement for the breakdown.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimilarityBreakdown {
-    /// Verbatim agreement of aligned statements' leading tokens.
+    /// Verbatim token agreement over the whole span of aligned statements.
     pub lexical: f64,
     /// Rename-invariant structural agreement.
     pub structural: f64,
@@ -294,8 +294,10 @@ pub struct UnitView<'a> {
     /// statement span indexes this, so it must be the same stream the
     /// summaries were built against.
     pub tokens: &'a [Token],
-    /// Position-free content fingerprint of the verified unit. It makes the
-    /// pair ordering total when feature summaries happen to tie.
+    /// Position-free raw content fingerprint of the verified unit's tokens
+    /// ([`ContentNorm::Raw`](crate::stable_id::ContentNorm::Raw)). Equal
+    /// contents are what a Type-1 verdict requires, and the fingerprint makes
+    /// the pair ordering total when feature summaries happen to tie.
     pub content: FragmentFingerprint,
     /// The unit's extracted features.
     pub features: &'a UnitFeatures,
@@ -417,7 +419,7 @@ fn measure(a: &UnitView<'_>, b: &UnitView<'_>, config: &VerifyConfig) -> Verdict
         composite,
     };
 
-    let (class, confidence) = classify(&breakdown, config);
+    let (class, confidence) = classify(&breakdown, a.content == b.content, config);
     Verdict {
         class,
         confidence,
@@ -427,9 +429,11 @@ fn measure(a: &UnitView<'_>, b: &UnitView<'_>, config: &VerifyConfig) -> Verdict
 }
 
 /// Classify a breakdown into a clone class and confidence, or `None` when the
-/// pair falls below the Type-3 threshold.
+/// pair falls below the Type-3 threshold. `verbatim` says the two units' raw
+/// token texts are equal over the whole reported span.
 fn classify(
     breakdown: &SimilarityBreakdown,
+    verbatim: bool,
     config: &VerifyConfig,
 ) -> (Option<CloneClass>, Option<Confidence>) {
     let eps = config.exact_epsilon;
@@ -439,12 +443,12 @@ fn classify(
     // subtree set all agree completely.
     if exact(breakdown.structural) {
         // A Type-1 claim says the copies differ only in whitespace and
-        // comments. A statement summary keeps just its leading tokens, so a
-        // rename further into a statement leaves `lexical` exact; the call
-        // surface is the dimension that carries identifier text, and a
-        // difference there is evidence of renaming that outranks the silence
-        // of the head tokens. Type-2 is then the claim the evidence supports.
-        if exact(breakdown.lexical) && breakdown.api.is_none_or(exact) {
+        // comments, so it needs the whole unit's tokens to be equal: `lexical`
+        // reads only the aligned statements and never sees a signature or a
+        // tail expression outside them. A resolved call surface that still
+        // disagrees outranks equal text, and Type-2 is then the claim the
+        // evidence supports.
+        if verbatim && exact(breakdown.lexical) && breakdown.api.is_none_or(exact) {
             return (Some(CloneClass::Type1), Some(Confidence::High));
         }
         if breakdown.lexical >= config.type2_min_lexical {

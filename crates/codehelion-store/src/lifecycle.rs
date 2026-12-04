@@ -116,6 +116,81 @@ fn live_runs(database: &DatabaseKey) -> BTreeSet<i64> {
     live.get(database).cloned().unwrap_or_default()
 }
 
+/// The newest scan run and seam run a database held when this process was
+/// told not to trust its history. Lookups that select a run by recency or
+/// compatibility ignore every row at or below these ids.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HistoryFloor {
+    /// Highest `scan_run.id` present at that moment, or zero.
+    pub(crate) scan_run: i64,
+    /// Highest `seam_run.id` present at that moment, or zero.
+    pub(crate) seam_run: i64,
+}
+
+/// History this process distrusts, per database.
+static DISTRUSTED_HISTORY: LazyLock<Mutex<BTreeMap<DatabaseKey, HistoryFloor>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+impl Store {
+    /// Stop this process from reading the history already recorded in the
+    /// database at `path`.
+    ///
+    /// A database the scanned tree supplied can hold runs written to be chosen
+    /// as a predecessor, reused as this run, or read back into its report. After
+    /// this call, every lookup that selects a run or seam run by recency or
+    /// compatibility, on any handle this process opens on that file, ignores the
+    /// rows present now; rows recorded later are read as usual. A database whose
+    /// rows refer to rows it does not hold is refused, because such a row could
+    /// otherwise name a run id this process is about to record. A missing or
+    /// empty file has no history and is left alone.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Store::open_existing`], and
+    /// [`StoreError::DanglingReference`] for a row naming an absent one.
+    pub fn distrust_existing_history(path: &Path) -> Result<(), StoreError> {
+        if !std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0) {
+            return Ok(());
+        }
+        let store = Self::open_existing(path)?;
+        let dangling: Option<String> = store
+            .conn
+            .prepare("PRAGMA foreign_key_check")?
+            .query_row([], |row| row.get(0))
+            .optional()?;
+        if let Some(table) = dangling {
+            return Err(StoreError::DanglingReference { table });
+        }
+        let floor = store.conn.query_row(
+            "SELECT COALESCE((SELECT MAX(id) FROM scan_run), 0),
+                    COALESCE((SELECT MAX(id) FROM seam_run), 0)",
+            [],
+            |row| {
+                Ok(HistoryFloor {
+                    scan_run: row.get(0)?,
+                    seam_run: row.get(1)?,
+                })
+            },
+        )?;
+        DISTRUSTED_HISTORY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(store.database, floor);
+        Ok(())
+    }
+
+    /// The history this handle's database is read above, zero when all of it
+    /// is trusted.
+    pub(crate) fn history_floor(&self) -> HistoryFloor {
+        DISTRUSTED_HISTORY
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.database)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
 /// Fingerprints are shared content identities rather than run-owned rows, so
 /// their foreign keys cannot cascade. Retiring runs explicitly removes the
 /// identities no remaining unit, fragment, or group references.

@@ -68,7 +68,7 @@ impl ElfBackend {
         bytes: &[u8],
         debug_companion: Option<&[u8]>,
     ) -> Result<ArtifactIr, ArtifactError> {
-        self.parse_within(bytes, debug_companion, DwarfBudget::default())
+        self.parse_within(bytes, debug_companion, DwarfBudget::within(u64::MAX))
     }
 
     /// The same parse, under bounds an operator narrowed.
@@ -81,15 +81,30 @@ impl ElfBackend {
     /// # Errors
     ///
     /// The same as [`Self::parse_with_debug_companion`].
-    #[allow(
-        clippy::too_many_lines,
-        reason = "parsing one artifact keeps all fallible format reads in one transaction"
-    )]
     pub fn parse_within(
         &self,
         bytes: &[u8],
         debug_companion: Option<&[u8]>,
-        budget: DwarfBudget,
+        mut budget: DwarfBudget,
+    ) -> Result<ArtifactIr, ArtifactError> {
+        self.parse_charged(bytes, debug_companion, &mut budget)
+    }
+
+    /// The same parse, spending from a budget the caller keeps, so several
+    /// parses can share one.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::parse_with_debug_companion`].
+    #[allow(
+        clippy::too_many_lines,
+        reason = "parsing one artifact keeps all fallible format reads in one transaction"
+    )]
+    pub(crate) fn parse_charged(
+        self,
+        bytes: &[u8],
+        debug_companion: Option<&[u8]>,
+        budget: &mut DwarfBudget,
     ) -> Result<ArtifactIr, ArtifactError> {
         if !self.detects(bytes) {
             return Err(ArtifactError::WrongFormat {

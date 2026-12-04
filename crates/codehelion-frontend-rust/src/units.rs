@@ -5,7 +5,10 @@
 //! heuristic over tokens, not a parse; in Fast mode no syntax tree is built.
 //! The heuristic is deliberately conservative for closures (which a lexer
 //! cannot tell apart from bitwise-or with certainty) so that a spurious anchor
-//! is preferred against rather than invented. A body whose brace never closes,
+//! is preferred against rather than invented: only block-bodied closures
+//! anchor a unit, since a lexer cannot bound an expression body, while
+//! Structural mode reads the parse tree and reports every closure expression.
+//! A body whose brace never closes,
 //! and a declaration too wide for the boundary walk to finish, yield no unit
 //! and a recovery diagnostic, so a file dropping out of unit analysis is
 //! visible in scan reports rather than silent.
@@ -38,9 +41,6 @@ const TYPE_QUALIFIER_KEYWORDS: &[&str] = &["mut", "const", "unsafe", "extern"];
 const CLOSURE_PRECEDERS: &[&str] = &[
     "=", "(", "{", "[", ",", ";", "=>", "return", "&&", "||", "!", ":",
 ];
-
-/// Punctuation allowed between a closure's bars (parameter patterns).
-const CLOSURE_PARAM_PUNCT: &[&str] = &[",", ":", "&", "<", ">", "(", ")", "::", "_"];
 
 /// Maximum steps one declaration walk may take before declining an uncertain
 /// unit boundary. This prevents a malformed run of declaration-like tokens
@@ -544,13 +544,22 @@ fn closure_unit(
         return None;
     }
 
-    let body_open = match bar_token.text.as_str() {
+    let after_params = match bar_token.text.as_str() {
         "||" => bar + 1,
         "|" => {
             let close_bar = closing_bar(tokens, bar)?;
             close_bar + 1
         }
         _ => return None,
+    };
+    // An explicit return type is only legal before a block body.
+    let body_open = if is_punct(tokens.get(after_params), "->") {
+        match declaration_body(tokens, pairs, after_params + 1) {
+            DeclarationBody::Block(open) => open,
+            _ => return None,
+        }
+    } else {
+        after_params
     };
     if tokens.get(body_open).map(|t| t.text.as_str()) != Some("{") {
         return None;
@@ -580,23 +589,23 @@ fn in_expression_position(tokens: &[Token], start: usize) -> bool {
     }
 }
 
-/// Index of the closing `|` for a closure parameter list opened at `bar`, if the
-/// content in between looks like parameters.
+/// Index of the closing `|` for a closure parameter list opened at `bar`, if one
+/// follows within the scan bound.
 fn closing_bar(tokens: &[Token], bar: usize) -> Option<usize> {
     // Bound the scan: parameter lists are short.
     let limit = (bar + 32).min(tokens.len());
+    let mut depth = 0usize;
     for (offset, token) in tokens[bar + 1..limit].iter().enumerate() {
-        if token.kind == TokenKind::Punctuation && token.text == "|" {
-            return Some(bar + 1 + offset);
-        }
-        let param_like = match token.kind {
-            TokenKind::Identifier | TokenKind::Lifetime => true,
-            TokenKind::Keyword => matches!(token.text.as_str(), "mut" | "ref"),
-            TokenKind::Punctuation => CLOSURE_PARAM_PUNCT.contains(&token.text.as_str()),
-            _ => false,
-        };
-        if !param_like {
-            return None;
+        if token.kind == TokenKind::Punctuation {
+            match token.text.as_str() {
+                "|" => return Some(bar + 1 + offset),
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth = depth.saturating_sub(1),
+                // `[u8; 2]` holds a `;`; only one outside any group ends a
+                // parameter list.
+                ";" | "=>" if depth == 0 => return None,
+                _ => {}
+            }
         }
     }
     None
@@ -719,6 +728,43 @@ mod tests {
         // `a | b | c` in an `if` condition must not read as a closure.
         let units = units_of("fn f(a: u8, b: u8, c: u8) { if a | b | c != 0 { let _ = 1; } }");
         assert!(units.iter().all(|u| u.kind != UnitKind::Closure));
+    }
+
+    #[test]
+    fn a_block_closure_is_a_unit_whatever_its_return_type_or_parameter_patterns() {
+        for source in [
+            "fn f() { let a = |x: u8| -> u8 { x }; }",
+            "fn f() { let a = || -> Vec<u8> { Vec::new() }; }",
+            "fn f() { let a = move |x| -> [u8; 2] { [x, x] }; }",
+            "fn f() { let a = |&&x| { x }; }",
+            "fn f() { let a = |&[x, y]| { x + y }; }",
+            "fn f() { let a = |[x, y]: [u8; 2]| { x + y }; }",
+            "fn f() { let a = |Point { x, y }| { x + y }; }",
+            "fn f() { let a = |(x, y): (u8, u8), &mut z| { x + y + z }; }",
+        ] {
+            let units = units_of(source);
+            assert_eq!(
+                units.iter().filter(|u| u.kind == UnitKind::Closure).count(),
+                1,
+                "in {source}: {units:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expression_bodied_closure_is_not_a_fast_unit() {
+        // A lexer cannot bound an expression body, so only block bodies anchor.
+        for source in [
+            "fn f() { let a = |x: u8| x + 1; }",
+            "fn f() { let a = || 0; }",
+            "fn f() { let a = |x| -> u8 x; }",
+        ] {
+            let units = units_of(source);
+            assert!(
+                units.iter().all(|u| u.kind != UnitKind::Closure),
+                "in {source}: {units:?}"
+            );
+        }
     }
 
     #[test]

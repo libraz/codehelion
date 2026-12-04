@@ -20,7 +20,8 @@ fn entry(seam_id: &str, members: &[&str]) -> SeamEntryRecord {
 
 /// A run with every field distinguishable from every other, so a round-trip
 /// that swaps two of them fails instead of passing.
-fn sample_seam_run() -> SeamRunRecord {
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn sample_seam_run() -> SeamRunRecord {
     SeamRunRecord {
         root_path: "/repo".to_string(),
         settings_digest: "settings-a".to_string(),

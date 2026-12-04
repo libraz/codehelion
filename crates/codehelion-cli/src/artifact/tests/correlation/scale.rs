@@ -221,11 +221,91 @@ fn source_run_correlation_stays_within_the_analysis_deadline() {
         !rows.mappings.is_empty(),
         "the measured correlation established no mapping at all"
     );
+    let mapped: BTreeSet<[u8; 16]> = rows
+        .mappings
+        .iter()
+        .map(|mapping| mapping.artifact_symbol_fingerprint)
+        .collect();
+    assert!(
+        rows.unmapped_symbols
+            .iter()
+            .all(|unmapped| !mapped.contains(&unmapped.artifact_symbol_fingerprint)),
+        "a symbol that gained a mapping is still reported as unmapped"
+    );
     assert!(
         elapsed < Duration::from_secs(DEFAULT_ARTIFACT_TIMEOUT_SECONDS),
         "correlating {} symbols against {} units and {} source-map entries took {elapsed:?}",
         input.artifact.symbols.len(),
         input.units.len(),
         input.locations.len(),
+    );
+}
+
+/// Clone-group attribution and savings read each group's own mappings, so the
+/// work grows with the groups plus the mappings and not with their product.
+#[test]
+fn group_attribution_stays_within_the_analysis_deadline_at_scale() {
+    const GROUPS: usize = 40_000;
+    let variant = BuildVariantFingerprint::from_bytes([4; 16]);
+    let mut clone_fragments = Vec::with_capacity(GROUPS * 2);
+    let mut mappings = Vec::with_capacity(GROUPS);
+    for group in 0..GROUPS {
+        let group_fingerprint = CloneGroupFingerprint::from_bytes(fingerprint_of("group", group));
+        for (member, is_canonical) in [(0, true), (1, false)] {
+            let position = group * 2 + member;
+            clone_fragments.push(SourceFragmentIdentity {
+                fingerprint: FragmentFingerprint::from_bytes(fingerprint_of("fragment", position)),
+                finding_id: FindingId::from_bytes(fingerprint_of("finding", position)),
+                clone_group_fingerprint: group_fingerprint,
+                is_canonical,
+                clone_confidence: 1.0,
+                build_variant_fingerprint: variant,
+                file_path: format!("src/module{}.rs", group % 100),
+                start_line: Some(1),
+                end_line: Some(3),
+            });
+        }
+        mappings.push(ArtifactAnalysisMapping {
+            schema_version: SOURCE_ARTIFACT_MAPPING_SCHEMA_VERSION.to_owned(),
+            artifact_symbol_fingerprint: fingerprint_of("symbol", group),
+            source_kind: ArtifactAnalysisSourceKind::Fragment,
+            source_fingerprint: fingerprint_of("fragment", group * 2 + 1),
+            source_instance_fingerprint: fingerprint_of("finding", group * 2 + 1),
+            source_build_variant_fingerprint: variant,
+            evidence: MappingEvidence::new(
+                vec![MappingEvidenceFact::WholeSymbolAttribution],
+                1,
+                false,
+            ),
+            attributed_bytes: Some(8),
+            build_variant_fingerprint: BuildVariantFingerprint::from_bytes([5; 16]),
+        });
+    }
+    let rows = CorrelationRows {
+        mappings,
+        unmapped_symbols: Vec::new(),
+        unmapped_sources: Vec::new(),
+        clone_fragments,
+    };
+
+    let started = std::time::Instant::now();
+    let attributions =
+        clone_group_attributions(&ArtifactIr::empty(BinaryFormat::Elf, b"scale"), &rows);
+    let savings = clone_group_savings(&rows);
+    let elapsed = started.elapsed();
+
+    assert_eq!(attributions.len(), GROUPS);
+    assert!(attributions.iter().all(|attribution| {
+        (
+            attribution.members,
+            attribution.attributed_noncanonical_members,
+            attribution.duplicated_bytes,
+        ) == (2, 1, Some(8))
+    }));
+    assert_eq!(savings.len(), GROUPS);
+    assert!(savings.iter().all(|saving| saving.duplicated_bytes == 8));
+    assert!(
+        elapsed < Duration::from_secs(DEFAULT_ARTIFACT_TIMEOUT_SECONDS),
+        "attributing {GROUPS} groups took {elapsed:?}"
     );
 }

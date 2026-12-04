@@ -703,30 +703,30 @@ pub(in crate::artifact) fn modified_named_symbols(
     before: &ArtifactIr,
     after: &ArtifactIr,
 ) -> usize {
-    let names = |artifact: &ArtifactIr| {
-        let mut result: BTreeMap<
-            String,
-            BTreeSet<(codehelion_artifact::ArtifactFingerprint, SymbolContent)>,
-        > = BTreeMap::new();
-        for symbol in &artifact.symbols {
-            if let Some(name) = symbol.name.as_deref() {
-                result
-                    .entry(name.to_owned())
-                    .or_default()
-                    .insert((symbol.content_identity(), SymbolContent::of(symbol)));
-            }
-        }
-        result
-    };
-    let before_names = names(before);
-    let after_names = names(after);
+    /// The identity and content of each name that belongs to exactly one
+    /// symbol, counted the way [`pair_replacements`] counts them.
+    fn single_named(
+        artifact: &ArtifactIr,
+    ) -> BTreeMap<&str, (codehelion_artifact::ArtifactFingerprint, SymbolContent)> {
+        let counts = name_counts(artifact);
+        artifact
+            .symbols
+            .iter()
+            .filter_map(|symbol| {
+                let name = symbol.name.as_deref()?;
+                (counts.get(name) == Some(&1))
+                    .then(|| (name, (symbol.content_identity(), SymbolContent::of(symbol))))
+            })
+            .collect()
+    }
+    let before_names = single_named(before);
+    let after_names = single_named(after);
     before_names
         .iter()
-        .filter(|(name, identities)| {
-            identities.len() == 1
-                && after_names.get(*name).is_some_and(|after_identities| {
-                    after_identities.len() == 1 && after_identities != *identities
-                })
+        .filter(|(name, symbol)| {
+            after_names
+                .get(*name)
+                .is_some_and(|after_symbol| after_symbol != *symbol)
         })
         .count()
 }

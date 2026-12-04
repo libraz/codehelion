@@ -32,17 +32,80 @@ pub(in crate::artifact) use predicate::{
 /// scan size. The lists are therefore grouped by file once, and each lookup
 /// narrows to one file before the exact predicates below decide.
 ///
-/// The grouping is only a narrowing step: a file group is a superset of the
-/// matches, and membership is still settled by the same `source_*_matches`
+/// Within a file the records are kept in start-line order, so a lookup reads
+/// the few records whose extent can reach its line rather than the file's whole
+/// population.
+///
+/// The grouping is only a narrowing step: the records it returns are a superset
+/// of the matches, and membership is still settled by the same `source_*_matches`
 /// predicates every other caller uses, so no comparison rule exists twice.
 pub(in crate::artifact) struct SourceLocationIndex<'source> {
     scan_root: &'source FilePath,
     units: &'source [SourceUnitIdentity],
     fragments: &'source [SourceFragmentIdentity],
     scan_root_prefix: String,
-    units_by_file: BTreeMap<String, Vec<usize>>,
+    units_by_file: BTreeMap<String, FileExtents>,
     units_by_name: BTreeMap<String, Vec<usize>>,
-    fragments_by_file: BTreeMap<String, Vec<usize>>,
+    fragments_by_file: BTreeMap<String, FileExtents>,
+}
+
+/// One file's records, ordered by the line each one starts on.
+#[derive(Default)]
+struct FileExtents {
+    /// `(start line, position)` of records with a well-formed line extent.
+    ranged: Vec<(u32, usize)>,
+    /// Longest `end - start` among `ranged`, which bounds how far before a line
+    /// a record can start and still reach it.
+    max_span: u32,
+    /// Records without a well-formed extent, which no line can rule out.
+    open: Vec<usize>,
+}
+
+impl FileExtents {
+    fn push(&mut self, position: usize, start: Option<u32>, end: Option<u32>) {
+        match (start, end) {
+            (Some(start), Some(end)) if start <= end => {
+                self.max_span = self.max_span.max(end - start);
+                self.ranged.push((start, position));
+            }
+            _ => self.open.push(position),
+        }
+    }
+
+    /// Positions of the records that can match a line in `window`, or of every
+    /// record when no line narrows the question.
+    fn candidates(&self, window: Option<(u32, u32)>, out: &mut Vec<usize>) {
+        out.extend_from_slice(&self.open);
+        let ranged = match window {
+            None => self.ranged.as_slice(),
+            Some((first, last)) => {
+                let earliest = first.saturating_sub(self.max_span);
+                let begin = self.ranged.partition_point(|(start, _)| *start < earliest);
+                let end = self.ranged.partition_point(|(start, _)| *start <= last);
+                self.ranged.get(begin..end).unwrap_or_default()
+            }
+        };
+        out.extend(ranged.iter().map(|(_, position)| *position));
+    }
+}
+
+/// Group `records` by file, each file's extents ready for line lookups.
+fn extents_by_file<T>(
+    records: &[T],
+    location: impl Fn(&T) -> (&str, Option<u32>, Option<u32>),
+) -> BTreeMap<String, FileExtents> {
+    let mut by_file: BTreeMap<String, FileExtents> = BTreeMap::new();
+    for (position, record) in records.iter().enumerate() {
+        let (file_path, start, end) = location(record);
+        by_file
+            .entry(uniformly_separated(file_path))
+            .or_default()
+            .push(position, start, end);
+    }
+    for extents in by_file.values_mut() {
+        extents.ranged.sort_unstable();
+    }
+    by_file
 }
 
 impl<'source> SourceLocationIndex<'source> {
@@ -51,24 +114,22 @@ impl<'source> SourceLocationIndex<'source> {
         units: &'source [SourceUnitIdentity],
         fragments: &'source [SourceFragmentIdentity],
     ) -> Self {
-        let mut units_by_file: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         let mut units_by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (position, unit) in units.iter().enumerate() {
-            units_by_file
-                .entry(uniformly_separated(&unit.file_path))
-                .or_default()
-                .push(position);
             if let Some(name) = unit.name.as_deref().and_then(canonical_symbol_name) {
                 units_by_name.entry(name).or_default().push(position);
             }
         }
-        let mut fragments_by_file: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (position, fragment) in fragments.iter().enumerate() {
-            fragments_by_file
-                .entry(uniformly_separated(&fragment.file_path))
-                .or_default()
-                .push(position);
-        }
+        let units_by_file = extents_by_file(units, |unit| {
+            (unit.file_path.as_str(), unit.start_line, unit.end_line)
+        });
+        let fragments_by_file = extents_by_file(fragments, |fragment| {
+            (
+                fragment.file_path.as_str(),
+                fragment.start_line,
+                fragment.end_line,
+            )
+        });
         let mut scan_root_prefix = uniformly_separated(&scan_root.to_string_lossy());
         if scan_root_prefix.ends_with('/') {
             scan_root_prefix.pop();
@@ -97,37 +158,42 @@ impl<'source> SourceLocationIndex<'source> {
         (direct, inside_root)
     }
 
-    /// Positions recorded for one file, in the order the scan reported them.
-    fn positions(
-        index: &BTreeMap<String, Vec<usize>>,
-        keys: &(String, Option<String>),
-    ) -> Vec<usize> {
-        let mut positions = index.get(&keys.0).cloned().unwrap_or_default();
-        if let Some(inside_root) = &keys.1 {
-            positions.extend(index.get(inside_root).into_iter().flatten().copied());
+    /// The records of one file that can match a line in `window`, in the order
+    /// the scan reported them.
+    fn in_file<'records, T>(
+        &self,
+        index: &BTreeMap<String, FileExtents>,
+        records: &'records [T],
+        source_path: &str,
+        window: Option<(u32, u32)>,
+    ) -> impl Iterator<Item = &'records T> + use<'records, T> {
+        let (direct, inside_root) = self.file_keys(source_path);
+        let mut positions = Vec::new();
+        for key in std::iter::once(direct).chain(inside_root) {
+            if let Some(extents) = index.get(&key) {
+                extents.candidates(window, &mut positions);
+            }
         }
         positions.sort_unstable();
         positions
+            .into_iter()
+            .filter_map(move |position| records.get(position))
     }
 
     fn units_in_file(
         &self,
         source_path: &str,
-    ) -> impl Iterator<Item = &'source SourceUnitIdentity> {
-        let keys = self.file_keys(source_path);
-        Self::positions(&self.units_by_file, &keys)
-            .into_iter()
-            .filter_map(|position| self.units.get(position))
+        window: Option<(u32, u32)>,
+    ) -> impl Iterator<Item = &'source SourceUnitIdentity> + use<'source> {
+        self.in_file(&self.units_by_file, self.units, source_path, window)
     }
 
     fn fragments_in_file(
         &self,
         source_path: &str,
-    ) -> impl Iterator<Item = &'source SourceFragmentIdentity> {
-        let keys = self.file_keys(source_path);
-        Self::positions(&self.fragments_by_file, &keys)
-            .into_iter()
-            .filter_map(|position| self.fragments.get(position))
+        window: Option<(u32, u32)>,
+    ) -> impl Iterator<Item = &'source SourceFragmentIdentity> + use<'source> {
+        self.in_file(&self.fragments_by_file, self.fragments, source_path, window)
     }
 
     /// Units whose file and line extent contain one artifact-side location.
@@ -136,7 +202,7 @@ impl<'source> SourceLocationIndex<'source> {
         source_path: &str,
         source_line: Option<u32>,
     ) -> Vec<&'source SourceUnitIdentity> {
-        self.units_in_file(source_path)
+        self.units_in_file(source_path, source_line.map(|line| (line, line)))
             .filter(|unit| source_unit_matches(source_path, source_line, self.scan_root, unit))
             .collect()
     }
@@ -147,7 +213,7 @@ impl<'source> SourceLocationIndex<'source> {
         source_path: &str,
         source_line: Option<u32>,
     ) -> Vec<&'source SourceFragmentIdentity> {
-        self.fragments_in_file(source_path)
+        self.fragments_in_file(source_path, source_line.map(|line| (line, line)))
             .filter(|fragment| {
                 source_fragment_matches(source_path, source_line, self.scan_root, fragment)
             })
@@ -160,17 +226,27 @@ impl<'source> SourceLocationIndex<'source> {
         instantiation: &SourceInstantiation,
         include_definition_extent: bool,
     ) -> Vec<&'source SourceUnitIdentity> {
-        self.units_in_file(&instantiation.file_path)
-            .filter(|unit| {
-                source_generic_unit_matches(
-                    &instantiation.file_path,
-                    Some(instantiation.line),
-                    self.scan_root,
-                    unit,
-                ) || include_definition_extent
-                    && source_template_definition_contains_unit(instantiation, self.scan_root, unit)
-            })
-            .collect()
+        // The anchor line, the line after it, and the definition extent a
+        // class-template member may lie in are the only starts that can match.
+        let definition_end = instantiation
+            .definition_end_line
+            .filter(|_| include_definition_extent)
+            .unwrap_or(0);
+        let last_start = definition_end.max(instantiation.line.saturating_add(1));
+        self.units_in_file(
+            &instantiation.file_path,
+            Some((instantiation.line, last_start)),
+        )
+        .filter(|unit| {
+            source_generic_unit_matches(
+                &instantiation.file_path,
+                Some(instantiation.line),
+                self.scan_root,
+                unit,
+            ) || include_definition_extent
+                && source_template_definition_contains_unit(instantiation, self.scan_root, unit)
+        })
+        .collect()
     }
 
     /// Units whose declared name matches one artifact symbol name.

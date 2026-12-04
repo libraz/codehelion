@@ -10,6 +10,45 @@ use serde::{Deserialize, Serialize};
 /// Schema version of the [`DetectionResult`] documents this crate produces.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Outcome of holding a measurement to a target: met, unmet, or never measured.
+///
+/// An absent measurement is a state of its own. Folding it into either side
+/// would let a run that measured nothing pass, or fail for the wrong reason.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateOutcome {
+    /// The target was measured and met.
+    Met,
+    /// The target was measured and missed.
+    Unmet,
+    /// The target could not be measured.
+    #[default]
+    Unmeasured,
+}
+
+impl GateOutcome {
+    /// Outcome of a "search ran to completion" gate from a report's
+    /// `search_truncated` flag, which is absent when the report predates it.
+    #[must_use]
+    pub const fn from_search_truncated(truncated: Option<bool>) -> Self {
+        match truncated {
+            Some(false) => Self::Met,
+            Some(true) => Self::Unmet,
+            None => Self::Unmeasured,
+        }
+    }
+
+    /// Stable string form used in display output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Met => "met",
+            Self::Unmet => "unmet",
+            Self::Unmeasured => "unmeasured",
+        }
+    }
+}
+
 /// Independent candidate channel that can produce a supplemental sibling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -258,6 +297,11 @@ pub struct DetectionResult {
     /// it is acted on, which is when it matters.
     #[serde(default)]
     pub withheld: Vec<Finding>,
+    /// Whether the detector's search ran to completion: `Met` when it did,
+    /// `Unmet` when a resource ceiling cut it short, `Unmeasured` when the
+    /// document does not say.
+    #[serde(default)]
+    pub search_complete: GateOutcome,
 }
 
 impl DetectionResult {

@@ -17,7 +17,7 @@ use crate::support::format_support;
 use crate::x86::X86_NORMALIZATION_VERSION;
 use crate::{
     ArtifactBackend, ArtifactCapabilities, ArtifactError, ArtifactFingerprint, ArtifactFormat,
-    ArtifactIr, ArtifactSymbol, is_coff_machine,
+    ArtifactIr, ArtifactSymbol, is_pe_coff,
 };
 use object::Object;
 use pdb::{FallibleIterator, PDB};
@@ -39,9 +39,8 @@ impl ArtifactBackend for PeCoffBackend {
 
     fn detects(&self, bytes: &[u8]) -> bool {
         // `object` verifies the complete container. This inexpensive check is
-        // only dispatch evidence, so either a COFF file header or PE DOS magic
-        // is sufficient here.
-        bytes.starts_with(b"MZ") || is_coff_machine(bytes)
+        // the same dispatch evidence `detect_format` uses, so the two agree.
+        is_pe_coff(bytes)
     }
 
     fn parse(&self, bytes: &[u8]) -> Result<ArtifactIr, ArtifactError> {
@@ -69,7 +68,7 @@ impl PeCoffBackend {
         bytes: &[u8],
         pdb_bytes: Option<&[u8]>,
     ) -> Result<ArtifactIr, ArtifactError> {
-        self.parse_within(bytes, pdb_bytes, DwarfBudget::default())
+        self.parse_within(bytes, pdb_bytes, DwarfBudget::within(u64::MAX))
     }
 
     /// The same parse, under bounds an operator narrowed.
@@ -85,7 +84,7 @@ impl PeCoffBackend {
         &self,
         bytes: &[u8],
         pdb_bytes: Option<&[u8]>,
-        budget: DwarfBudget,
+        mut budget: DwarfBudget,
     ) -> Result<ArtifactIr, ArtifactError> {
         if !self.detects(bytes) {
             return Err(ArtifactError::WrongFormat {
@@ -119,7 +118,7 @@ impl PeCoffBackend {
         let symbol_ranges = symbol_ranges(&positions, &ir.symbols);
         let debug_info_unreadable = match pdb_bytes {
             Some(pdb_bytes) => {
-                collect_pdb_frames(&file, pdb_bytes, &symbol_ranges, &mut ir, budget)?
+                collect_pdb_frames(&file, pdb_bytes, &symbol_ranges, &mut ir, &mut budget)?
             }
             None => false,
         };
@@ -219,6 +218,13 @@ struct PdbRow {
 ///
 /// Returns whether the PDB could not be read in full: a row, module or file
 /// entry failed to read, or `budget` stopped the collection or the attachment.
+/// Once the PDB has opened and matched the image, a failure to read modules or
+/// rows is reported this way and keeps what was read before it.
+///
+/// # Errors
+///
+/// The PDB cannot be opened, does not match the image, or its address map,
+/// string table or debug information cannot be read.
 #[allow(
     clippy::too_many_lines,
     reason = "the identity check, fallible PDB iteration, and stable-ID attachment form one safety boundary"
@@ -228,7 +234,7 @@ fn collect_pdb_frames(
     pdb_bytes: &[u8],
     symbol_ranges: &[SymbolRange],
     ir: &mut ArtifactIr,
-    budget: DwarfBudget,
+    budget: &mut DwarfBudget,
 ) -> Result<bool, ArtifactError> {
     if file.format() != object::BinaryFormat::Pe {
         return Err(malformed(
@@ -263,28 +269,55 @@ fn collect_pdb_frames(
     let debug_information = pdb
         .debug_information()
         .map_err(|error| malformed(error.to_string()))?;
-    let mut modules = debug_information
-        .modules()
-        .map_err(|error| malformed(error.to_string()))?;
+    let Ok(mut modules) = debug_information.modules() else {
+        return Ok(true);
+    };
     let mut rows = Vec::new();
-    let mut paths = DwarfPathInterner::default();
+    let mut paths = DwarfPathInterner::with_limit(budget.path_bytes);
     let mut unreadable = false;
-    'modules: while let Some(module) = modules
-        .next()
-        .map_err(|error| malformed(error.to_string()))?
-    {
-        let Some(module_info) = pdb
-            .module_info(&module)
-            .map_err(|error| malformed(error.to_string()))?
-        else {
-            continue;
+    let line_limit = budget.line_records;
+    let mut entries = budget.entries;
+    'modules: loop {
+        let module = match modules.next() {
+            Ok(Some(module)) => module,
+            Ok(None) => break,
+            Err(_) => {
+                unreadable = true;
+                break;
+            }
+        };
+        if entries == 0 {
+            unreadable = true;
+            break;
+        }
+        entries -= 1;
+        let module_info = match pdb.module_info(&module) {
+            Ok(Some(module_info)) => module_info,
+            Ok(None) => continue,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
         };
         let Ok(program) = module_info.line_program() else {
             unreadable = true;
             continue;
         };
         let mut lines = program.lines();
-        while let Some(line) = lines.next().map_err(|error| malformed(error.to_string()))? {
+        loop {
+            let line = match lines.next() {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(_) => {
+                    unreadable = true;
+                    break;
+                }
+            };
+            if entries == 0 {
+                unreadable = true;
+                break 'modules;
+            }
+            entries -= 1;
             let Some(rva) = line.offset.to_rva(&address_map) else {
                 continue;
             };
@@ -298,9 +331,12 @@ fn collect_pdb_frames(
             };
             let Some(source) = paths.intern(source.into_owned()) else {
                 unreadable = true;
+                if paths.exhausted() {
+                    break 'modules;
+                }
                 continue;
             };
-            if rows.len() >= budget.line_records {
+            if rows.len() >= line_limit {
                 unreadable = true;
                 break 'modules;
             }
@@ -312,6 +348,9 @@ fn collect_pdb_frames(
             });
         }
     }
+    budget.entries = entries;
+    budget.line_records = line_limit.saturating_sub(rows.len());
+    budget.path_bytes = budget.path_bytes.saturating_sub(paths.bytes());
     Ok(attach_pdb_rows(rows, &paths, symbol_ranges, budget, ir) || unreadable)
 }
 
@@ -324,7 +363,7 @@ fn attach_pdb_rows(
     mut rows: Vec<PdbRow>,
     paths: &DwarfPathInterner,
     symbol_ranges: &[SymbolRange],
-    budget: DwarfBudget,
+    budget: &mut DwarfBudget,
     ir: &mut ArtifactIr,
 ) -> bool {
     rows.sort_by_key(|row| row.address);
@@ -399,6 +438,8 @@ fn attach_pdb_rows(
             })
             .collect();
     }
+    budget.inline_frames = remaining_frames;
+    budget.inline_source_bytes = remaining_source_bytes;
     ir.source_mappings = source_paths
         .into_iter()
         .map(|uri| crate::ArtifactSourceMapping {
@@ -553,7 +594,8 @@ mod tests {
     fn pdb_rows_within_every_bound_are_attached_without_marking_the_debug_information_unreadable() {
         let (mut ir, ranges, rows, paths) = rows_over_one_symbol(40);
 
-        let truncated = attach_pdb_rows(rows, &paths, &ranges, DwarfBudget::default(), &mut ir);
+        let truncated =
+            attach_pdb_rows(rows, &paths, &ranges, &mut DwarfBudget::default(), &mut ir);
 
         assert!(!truncated);
         assert_eq!(ir.symbols[0].inline_stack.len(), 40);
@@ -573,7 +615,7 @@ mod tests {
             let mut budget = DwarfBudget::default();
             narrow(&mut budget);
 
-            let truncated = attach_pdb_rows(rows, &paths, &ranges, budget, &mut ir);
+            let truncated = attach_pdb_rows(rows, &paths, &ranges, &mut budget, &mut ir);
 
             assert!(truncated, "{budget:?}");
             assert!(
@@ -593,7 +635,7 @@ mod tests {
             rows,
             &paths,
             &ranges,
-            DwarfBudget::default().bounded_by(8),
+            &mut DwarfBudget::default().bounded_by(8),
             &mut ir,
         );
 
@@ -724,6 +766,30 @@ mod tests {
             "{ir:#?}"
         );
         assert_ne!(ir.symbols[0].fingerprint, ir.symbols[1].fingerprint);
+    }
+
+    /// A DOS header without a PE signature is another format, not a broken PE.
+    #[test]
+    fn a_dos_header_without_a_pe_signature_is_another_format() {
+        let mut pe = [0_u8; 68];
+        pe[..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&64_u32.to_le_bytes());
+        let mut signed = pe;
+        signed[64..68].copy_from_slice(b"PE\0\0");
+        let inputs: [&[u8]; 6] = [b"MZ", b"MZ\x90\0", &pe, &signed, &[0x64, 0x86], b"plain"];
+        for input in inputs {
+            assert_eq!(
+                PeCoffBackend.detects(input),
+                crate::detect_format(input) == Some(ArtifactFormat::PeCoff),
+                "{input:02x?}"
+            );
+        }
+        for dos in [b"MZ".as_slice(), pe.as_slice()] {
+            assert!(matches!(
+                PeCoffBackend.parse(dos),
+                Err(ArtifactError::WrongFormat { .. })
+            ));
+        }
     }
 
     #[test]

@@ -4,23 +4,25 @@
 //! function definition, together with the header-only checks that decide when
 //! a declaration is outside the contract and gets no signature at all.
 
+use std::collections::HashMap;
+
 use codehelion_core::discovery::Language;
 use codehelion_core::ir::{ByteRange, Signature};
 use tree_sitter::Node;
 
 use super::COMMENT_KIND;
 use super::emit::{
-    compact_node_between_with_parameter_refs, compact_node_with_parameter_refs,
+    ParameterScope, compact_node_between_with_parameter_refs, compact_node_with_parameter_refs,
     push_signature_chunk,
 };
 use super::generics::{
-    GenericBinding, c_family_template_context, compact_node_with_generics,
+    GenericBindings, c_family_template_context, compact_node_with_generics,
     compact_node_with_generics_before, compact_template_parameters, containing_template,
-    containing_template_requires, is_default_value_child, template_arguments,
+    containing_template_requires, template_arguments,
 };
 use super::navigate::{
     contains_header_kind, contains_kind, contains_variadic_marker, declarator_leaf,
-    find_function_declarator, node_range, node_text,
+    find_function_declarator, is_default_child, node_range, node_text,
 };
 
 /// Build a conservative signature for a C-family function definition.
@@ -51,12 +53,20 @@ pub(super) fn c_family_signature(
     }
     let parameter_names = parameter_names(&parameter_nodes, source)?;
     let template_context = c_family_template_context(*node, source)?;
-    if parameter_names.iter().any(|(name, _)| {
-        template_context
-            .bindings
+    if parameter_names
+        .keys()
+        .any(|name| template_context.bindings.declares(name))
+    {
+        return None;
+    }
+    if header_is_too_deep(*node, node.child_by_field_name("body"))
+        || template_context
+            .templates
             .iter()
-            .any(|binding| binding.name.as_deref() == Some(name.as_str()))
-    }) {
+            .filter_map(|template| template.child_by_field_name("parameters"))
+            .chain(template_context.requires.iter().copied())
+            .any(|header| header_is_too_deep(header, None))
+    {
         return None;
     }
     if !c_family_header_is_supported(*node, return_type, declarator, function_declarator) {
@@ -118,7 +128,7 @@ pub(super) fn c_family_signature(
             source,
             &[],
             None,
-            &parameter_names,
+            ParameterScope::new(&parameter_names, usize::MAX),
             &template_context.bindings,
         )?);
     } else {
@@ -136,13 +146,9 @@ pub(super) fn c_family_signature(
         return None;
     }
     for (position, parameter) in parameter_nodes.iter().enumerate() {
-        let in_scope: Vec<(String, usize)> = parameter_names
-            .iter()
-            .filter(|(_, index)| *index < position)
-            .cloned()
-            .collect();
+        let in_scope = ParameterScope::new(&parameter_names, position);
         let value =
-            c_parameter_signature(*parameter, source, &in_scope, &template_context.bindings)?;
+            c_parameter_signature(*parameter, source, in_scope, &template_context.bindings)?;
         normalized.push('[');
         normalized.push_str(&value);
         normalized.push(']');
@@ -156,7 +162,7 @@ pub(super) fn c_family_signature(
         source,
         parameter_end,
         excluded_ranges,
-        &parameter_names,
+        ParameterScope::new(&parameter_names, usize::MAX),
         &template_context.bindings,
     )?;
     normalized.push_str(&qualifier);
@@ -197,8 +203,8 @@ fn c_family_header_is_supported(
 fn c_parameter_signature(
     parameter: Node<'_>,
     source: &str,
-    parameters: &[(String, usize)],
-    generic_bindings: &[GenericBinding],
+    parameters: ParameterScope<'_>,
+    generic_bindings: &GenericBindings,
 ) -> Option<String> {
     if parameter.has_error()
         || has_unsupported_parameter_descendant(parameter)
@@ -229,6 +235,38 @@ fn c_parameter_signature(
     )
 }
 
+/// Deepest CST nesting a header may have before no signature is extracted. The
+/// per-token work below climbs a token's ancestors, so an unbounded header
+/// would make it quadratic; no written declaration nests anywhere near this.
+const MAX_HEADER_DEPTH: usize = 256;
+
+/// Whether the subtree at `root`, leaving out `skipped`, nests deeper than
+/// [`MAX_HEADER_DEPTH`].
+fn header_is_too_deep(root: Node<'_>, skipped: Option<Node<'_>>) -> bool {
+    let mut cursor = root.walk();
+    let mut depth = 0usize;
+    loop {
+        let current = cursor.node();
+        let is_skipped = skipped.is_some_and(|skipped| skipped.id() == current.id());
+        if !is_skipped && cursor.goto_first_child() {
+            depth += 1;
+            if depth > MAX_HEADER_DEPTH {
+                return true;
+            }
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return false;
+            }
+            depth -= 1;
+        }
+    }
+}
+
 /// Return the real parameter declarations, excluding comment trivia that the
 /// parser exposes as named children of a parameter list.
 pub(super) fn real_parameter_nodes(parameters: Node<'_>) -> Vec<Node<'_>> {
@@ -242,8 +280,8 @@ pub(super) fn real_parameter_nodes(parameters: Node<'_>) -> Vec<Node<'_>> {
 /// Return parameter declaration names with their stable positional indexes.
 /// Duplicate names make a later qualifier reference ambiguous, so the whole
 /// signature is conservatively unsupported.
-fn parameter_names(parameters: &[Node<'_>], source: &str) -> Option<Vec<(String, usize)>> {
-    let mut names = Vec::new();
+fn parameter_names(parameters: &[Node<'_>], source: &str) -> Option<HashMap<String, usize>> {
+    let mut names = HashMap::new();
     for (index, parameter) in parameters.iter().enumerate() {
         let Some(declarator) = parameter.child_by_field_name("declarator") else {
             continue;
@@ -255,10 +293,9 @@ fn parameter_names(parameters: &[Node<'_>], source: &str) -> Option<Vec<(String,
             continue;
         }
         let name = node_text(&name, source)?.to_owned();
-        if names.iter().any(|(existing, _)| existing == &name) {
+        if names.insert(name, index).is_some() {
             return None;
         }
-        names.push((name, index));
     }
     Some(names)
 }
@@ -281,11 +318,12 @@ fn has_unsupported_header(node: &Node<'_>) -> bool {
         {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut children = current.walk();
         pending.extend(
             current
                 .children(&mut children)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -314,11 +352,12 @@ fn has_unsupported_declaration_attribute(node: Node<'_>) -> bool {
         ) {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut children = current.walk();
         pending.extend(
             current
                 .children(&mut children)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -334,7 +373,7 @@ fn return_type_signature(
     declarator: Node<'_>,
     function_declarator: Node<'_>,
     source: &str,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut out = String::new();
     let mut cursor = node.walk();
@@ -382,11 +421,12 @@ fn has_unsupported_parameter_descendant(node: Node<'_>) -> bool {
         {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut children = current.walk();
         pending.extend(
             current
                 .children(&mut children)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -394,21 +434,23 @@ fn has_unsupported_parameter_descendant(node: Node<'_>) -> bool {
 
 fn contains_nested_function_declarator(function_declarator: Node<'_>) -> bool {
     let mut pending = Vec::new();
+    let default = function_declarator.child_by_field_name("default_value");
     let mut cursor = function_declarator.walk();
     pending.extend(
         function_declarator
             .named_children(&mut cursor)
-            .filter(|child| !is_default_value_child(function_declarator, *child)),
+            .filter(|child| !is_default_child(default, *child)),
     );
     while let Some(current) = pending.pop() {
         if current.kind() == "function_declarator" {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut children = current.walk();
         pending.extend(
             current
                 .named_children(&mut children)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -427,11 +469,12 @@ fn contains_requires_parameter_binding(node: Node<'_>) -> bool {
         {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut cursor = current.walk();
         pending.extend(
             current
                 .named_children(&mut cursor)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false

@@ -19,7 +19,9 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::schema::{Axes, CloneType, DetectionResult, Finding, Fragment, SiblingBasis};
+use crate::schema::{
+    Axes, CloneType, DetectionResult, Finding, Fragment, GateOutcome, SiblingBasis,
+};
 
 /// Report schema version this adapter reads.
 ///
@@ -124,6 +126,7 @@ struct ScanReport {
 struct Summary {
     files: FileCounts,
     lines: u32,
+    search_truncated: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -208,7 +211,7 @@ pub struct DetectedSibling {
 /// Similarity evidence retained for a rich sibling entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DetectedSiblingSimilarity {
-    /// Verbatim agreement of aligned statements' leading tokens.
+    /// Verbatim token agreement over the whole span of aligned statements.
     pub lexical: Option<f64>,
     /// Rename-invariant structural agreement.
     pub structural: Option<f64>,
@@ -302,6 +305,8 @@ struct CrossLanguagePartition {
 #[derive(Debug, Deserialize)]
 struct CrossLanguageSummary {
     lines: u32,
+    #[serde(default)]
+    search_truncated: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -407,6 +412,7 @@ pub fn from_report_json_with_siblings(
         language: language_of(&report.summary.files),
         findings: strip(findings),
         withheld: strip(withheld),
+        search_complete: GateOutcome::from_search_truncated(Some(report.summary.search_truncated)),
     };
     let siblings = rich_siblings(&report.groups, &report.siblings)?;
     Ok((result, report.summary.lines, siblings))
@@ -747,6 +753,17 @@ pub fn from_cross_language_comparison_json(json: &str) -> Result<(DetectionResul
     let lines = output.partitions.iter().fold(0_u32, |total, partition| {
         total.saturating_add(partition.summary.lines)
     });
+    // One cut partition makes the comparison incomplete; one silent partition
+    // leaves it unmeasured unless another already says it was cut.
+    let search_complete = output
+        .partitions
+        .iter()
+        .map(|partition| GateOutcome::from_search_truncated(partition.summary.search_truncated))
+        .fold(GateOutcome::Met, |worst, next| match (worst, next) {
+            (GateOutcome::Unmet, _) | (_, GateOutcome::Unmet) => GateOutcome::Unmet,
+            (GateOutcome::Unmeasured, _) | (_, GateOutcome::Unmeasured) => GateOutcome::Unmeasured,
+            _ => GateOutcome::Met,
+        });
     let findings = output
         .cross_language_comparison
         .groups
@@ -779,6 +796,7 @@ pub fn from_cross_language_comparison_json(json: &str) -> Result<(DetectionResul
             language: "mixed".to_string(),
             findings,
             withheld: Vec::new(),
+            search_complete,
         },
         lines,
     ))
@@ -1050,6 +1068,43 @@ mod tests {
         let report = serde_json::to_string(&report).expect("serializes");
         let error = from_report_json_with_siblings(&report).expect_err("overlap must reject");
         assert!(matches!(error, Error::InvalidSibling { .. }));
+    }
+
+    #[test]
+    fn a_truncated_search_is_scored_as_unmet_not_complete() {
+        let (complete, _) = from_report_json(REPORT).expect("report reads");
+        assert_eq!(complete.search_complete, GateOutcome::Met);
+        let cut = REPORT.replace("\"search_truncated\": false", "\"search_truncated\": true");
+        let (truncated, _) = from_report_json(&cut).expect("report reads");
+        assert_eq!(truncated.search_complete, GateOutcome::Unmet);
+    }
+
+    #[test]
+    fn a_comparison_is_complete_only_when_every_partition_says_so() {
+        // The fixture's partitions carry no completeness flag at all.
+        let (silent, _) =
+            from_cross_language_comparison_json(CROSS_LANGUAGE_REPORT).expect("comparison reads");
+        assert_eq!(silent.search_complete, GateOutcome::Unmeasured);
+        let flagged = |first: &str, second: &str| {
+            CROSS_LANGUAGE_REPORT
+                .replace(
+                    "\"lines\":3}",
+                    &format!("\"lines\":3,\"search_truncated\":{first}}}"),
+                )
+                .replace(
+                    "\"lines\":5}",
+                    &format!("\"lines\":5,\"search_truncated\":{second}}}"),
+                )
+        };
+        let outcome = |first: &str, second: &str| {
+            from_cross_language_comparison_json(&flagged(first, second))
+                .expect("comparison reads")
+                .0
+                .search_complete
+        };
+        assert_eq!(outcome("false", "false"), GateOutcome::Met);
+        assert_eq!(outcome("false", "true"), GateOutcome::Unmet);
+        assert_eq!(outcome("true", "false"), GateOutcome::Unmet);
     }
 
     #[test]

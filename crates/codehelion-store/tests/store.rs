@@ -302,6 +302,8 @@ fn sample_summary() -> SummaryRow {
 mod build_variants;
 #[path = "store/feature_and_run_metadata.rs"]
 mod feature_and_run_metadata;
+#[path = "store/run_readers.rs"]
+mod run_readers;
 #[path = "store/seam_runs.rs"]
 mod seam_runs;
 #[path = "store/semantic_snapshots.rs"]
@@ -310,3 +312,5 @@ mod semantic_snapshots;
 mod snapshot_atomicity;
 #[path = "store/snapshot_round_trip.rs"]
 mod snapshot_round_trip;
+#[path = "store/untrusted_database.rs"]
+mod untrusted_database;

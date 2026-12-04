@@ -12,9 +12,11 @@
 use std::path::PathBuf;
 
 use codehelion_core::discovery::{BuildVariant, Language, LanguageSelection};
+use codehelion_core::frontend::Frontend;
 use codehelion_core::grouping::GroupingConfig;
 use codehelion_core::ir::{StructuralFrontend, SyntaxIrFile};
 use codehelion_core::structural::{self, StructuralConfig, StructuralReport};
+use codehelion_frontend_c::CFrontend;
 use codehelion_frontend_c::ir::CStructuralFrontend;
 
 const CORPUS: &str = "../../corpus/synthetic/c";
@@ -634,4 +636,59 @@ fn a_body_that_chooses_an_answer_is_not_a_body_that_works_one_out() {
     // A guard, one thing done and a fixed answer is the same shape.
     assert_eq!(category("release"), Some(Boilerplate::GuardedDispatch));
     assert_eq!(category("rank"), None);
+}
+
+/// A pasted run of bare call statements is a run of statements like any other:
+/// the C frontend puts each call directly in the body block, and Structural
+/// mode reports the shared run.
+#[test]
+fn a_pasted_run_of_call_statements_is_a_structural_region() {
+    let calls = "    open_log(path);\n    write_header(log, 1);\n    flush(log);\n    \
+                 write_body(log, rows);\n    flush(log);\n    close_log(log);\n";
+    let sources = [
+        format!("void export_a(void) {{\n    int rows = count;\n{calls}}}\n"),
+        format!("int export_b(void) {{\n{calls}    return rows;\n}}\n"),
+    ];
+    let files: Vec<SyntaxIrFile> = sources
+        .iter()
+        .map(|source| CStructuralFrontend.parse(source))
+        .collect();
+    let variant = BuildVariant::structural(LanguageSelection::default(), Language::C);
+    let report = structural::analyze(
+        &files,
+        &variant,
+        &StructuralConfig {
+            min_clone_tokens: 1,
+            ..StructuralConfig::default()
+        },
+    );
+
+    let shared = report.regions.iter().any(|region| {
+        region.statements >= 6
+            && region.occurrences.iter().any(|o| o.file == 0)
+            && region.occurrences.iter().any(|o| o.file == 1)
+    });
+    assert!(
+        shared,
+        "the six call statements form a region; regions: {:?}",
+        report.regions
+    );
+}
+
+/// A leading BOM is an encoding marker: Structural mode puts the first unit's
+/// start at the column Fast mode does, which is the column an editor shows.
+#[test]
+fn a_bom_file_reports_one_column_in_both_modes() {
+    let source = "\u{feff}int first(int x) { return x + 1; }\n";
+    let fast = CFrontend.lex(source);
+    let structural = CStructuralFrontend.parse(source);
+
+    let start = &fast.units[0].span;
+    let same_token = structural
+        .tokens
+        .iter()
+        .find(|token| token.span.start_byte == start.start_byte)
+        .expect("both modes lex the unit's first token");
+    assert_eq!(structural.tokens[0].span.start_column, 1);
+    assert_eq!(same_token.span.start_column, start.start_column);
 }

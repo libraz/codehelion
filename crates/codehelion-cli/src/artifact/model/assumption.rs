@@ -30,6 +30,10 @@ pub(in crate::artifact) enum AssumptionScope {
     BuildVariant,
     /// Qualifies a before/after comparison as a whole.
     Comparison,
+    /// Qualifies the size categories of the earlier artifact in a comparison.
+    BeforeSizes,
+    /// Qualifies the size categories of the later artifact in a comparison.
+    AfterSizes,
 }
 
 impl AssumptionScope {
@@ -45,6 +49,8 @@ impl AssumptionScope {
             Self::ToolchainHoldings => "toolchain_holdings",
             Self::BuildVariant => "build_variant",
             Self::Comparison => "comparison",
+            Self::BeforeSizes => "before_sizes",
+            Self::AfterSizes => "after_sizes",
         }
     }
 }
@@ -202,7 +208,25 @@ pub(in crate::artifact) fn comparison_assumptions(
         scope: AssumptionScope::Comparison,
         text: text.as_str(),
     }));
-    stated_once(assumptions)
+    let mut stated = stated_once(assumptions);
+    // Each side's size statements are stated for that side, even when the
+    // comparison as a whole states the same sentence.
+    for (scope, side) in [
+        (AssumptionScope::BeforeSizes, &report.before),
+        (AssumptionScope::AfterSizes, &report.after),
+    ] {
+        stated.extend(stated_once(
+            side.sizes
+                .assumptions
+                .iter()
+                .map(|text| ReportAssumption {
+                    scope,
+                    text: text.as_str(),
+                })
+                .collect(),
+        ));
+    }
+    stated
 }
 
 /// Drop a statement that repeats one already collected.

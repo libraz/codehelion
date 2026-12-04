@@ -132,9 +132,10 @@ pub fn seam(args: &SeamArgs, out: &mut impl Write) -> Result<Outcome> {
         let text = match args.common.format {
             SeamFormat::Json => json(&SuggestReport {
                 schema_version: SEAM_SCHEMA_VERSION,
+                shallow: history.is_shallow(),
                 suggestion: &suggestion,
             })?,
-            SeamFormat::Text => render_suggestion(&suggestion)?,
+            SeamFormat::Text => render_suggestion(&suggestion, history.is_shallow())?,
         };
         // Nothing is recorded here. A proposal is not a measurement: these
         // candidates were never evaluated against the ledger, and filing them
@@ -147,12 +148,13 @@ pub fn seam(args: &SeamArgs, out: &mut impl Write) -> Result<Outcome> {
     let text = match args.common.format {
         SeamFormat::Json => json(&EvaluationReport {
             schema_version: SEAM_SCHEMA_VERSION,
+            shallow: history.is_shallow(),
             evaluation: &evaluation,
         })?,
-        SeamFormat::Text => render_evaluation(&evaluation)?,
+        SeamFormat::Text => render_evaluation(&evaluation, history.is_shallow())?,
     };
     let outcome = deliver(&args.common, text.as_bytes(), out)?;
-    if records(args)
+    if records(args, &history)
         && let Err(error) = record_evaluation(&root, &resolved, args.db.as_deref(), &evaluation)
     {
         // The report has already gone out, and it is the answer this command
@@ -170,15 +172,17 @@ pub fn seam(args: &SeamArgs, out: &mut impl Write) -> Result<Outcome> {
 /// Whether this invocation's evaluation becomes the newest recorded generation
 /// of the measurement.
 ///
-/// Two ways it does not, beyond `--suggest`, which never reaches here because a
-/// proposal is not a measurement:
+/// Three ways it does not, beyond `--suggest`, which never reaches here because
+/// a proposal is not a measurement:
 ///
 /// - `--until` reads a range somebody deliberately cut short. Recorded as the
 ///   newest generation, the next comparison would read the shortened range as a
 ///   change in the code rather than as a shorter question.
+/// - A shallow clone's range is cut by somebody else's depth setting, which is
+///   the same shortened question.
 /// - `--no-record` is the explicit opt-out.
-const fn records(args: &SeamArgs) -> bool {
-    !args.no_record && args.until.is_none()
+const fn records(args: &SeamArgs, history: &History) -> bool {
+    !args.no_record && args.until.is_none() && !history.is_shallow()
 }
 
 /// Record one evaluation as the newest generation of this repository's seam
@@ -326,20 +330,20 @@ pub fn guard(args: &GuardArgs, out: &mut impl Write) -> Result<Outcome> {
     // repository: a project that has written nothing down has said that it
     // knows of no seam, and there is no change that could contradict it.
     let changed = if ledger.is_empty() {
-        Vec::new()
+        None
     } else {
-        match args.since.as_deref() {
+        Some(match args.since.as_deref() {
             Some(revision) => codehelion_history::changes_since(&root, revision)?,
             None => codehelion_history::working_tree_changes(&root)?,
-        }
+        })
     };
-    let report = codehelion_seam::guard(&ledger, &changed);
+    let report = codehelion_seam::guard(&ledger, changed.as_deref().unwrap_or_default());
 
     let text = match args.common.format {
         SeamFormat::Json => json(&GuardReport {
             schema_version: SEAM_SCHEMA_VERSION,
             ledger_seams: ledger.entries().len(),
-            changed_paths: changed.len(),
+            changed_paths: changed.as_ref().map(Vec::len),
             report: &report,
         })?,
         SeamFormat::Text => render_guard(&report, ledger.entries().len())?,
@@ -518,6 +522,8 @@ struct CommitSizes {
 struct EvaluationReport<'a> {
     /// Shape of this document.
     schema_version: u32,
+    /// Whether the repository's history is cut by a shallow clone.
+    shallow: bool,
     /// The ledger against the history.
     #[serde(flatten)]
     evaluation: &'a codehelion_seam::Evaluation,
@@ -528,6 +534,8 @@ struct EvaluationReport<'a> {
 struct SuggestReport<'a> {
     /// Shape of this document.
     schema_version: u32,
+    /// Whether the repository's history is cut by a shallow clone.
+    shallow: bool,
     /// The candidates and what is behind each.
     #[serde(flatten)]
     suggestion: &'a codehelion_seam::Suggestion,
@@ -540,8 +548,9 @@ struct GuardReport<'a> {
     schema_version: u32,
     /// How many seams the ledger holds.
     ledger_seams: usize,
-    /// How many paths the change touched.
-    changed_paths: usize,
+    /// How many paths the change touched, or `null` when the ledger is empty
+    /// and the change was therefore not read.
+    changed_paths: Option<usize>,
     /// The seams changed on one side only.
     #[serde(flatten)]
     report: &'a codehelion_seam::GuardReport,
@@ -568,17 +577,7 @@ struct LookupReport<'a> {
 /// Returns an error only if formatting into a string fails, which it does not.
 fn render_history(report: &HistoryReport) -> Result<String> {
     let mut text = String::new();
-    let range = &report.range;
-    match (&range.first, &range.last) {
-        (Some(first), Some(last)) => writeln!(
-            text,
-            "history: {} commits, {}..{}",
-            range.commits,
-            first.abbreviated(),
-            last.abbreviated()
-        )?,
-        _ => writeln!(text, "history: no commits")?,
-    }
+    writeln!(text, "history: {}", range_text(&report.range))?;
     writeln!(
         text,
         "  declared kinds    fix {}, feat {}, other {}",
@@ -592,10 +591,47 @@ fn render_history(report: &HistoryReport) -> Result<String> {
         report.commit_size.p90,
         report.commit_size.largest
     )?;
-    if report.shallow {
+    write_shallow_note(&mut text, report.shallow)?;
+    Ok(text)
+}
+
+/// The range a report was taken over, as its text headline states it.
+fn range_text(range: &HistoryRange) -> String {
+    match (&range.first, &range.last) {
+        (Some(first), Some(last)) => format!(
+            "{}, {}..{}",
+            counted(range.commits, "commit"),
+            first.abbreviated(),
+            last.abbreviated()
+        ),
+        _ => "no commits".to_string(),
+    }
+}
+
+/// What every seam output states about where its numbers come from: the range
+/// read and the settings they depend on.
+fn basis_text(range: &HistoryRange, settings_digest: &str) -> String {
+    format!(
+        "over {} (settings {})",
+        range_text(range),
+        abbreviated_digest(settings_digest)
+    )
+}
+
+/// A count with its noun in the right number.
+fn counted(count: usize, noun: &str) -> String {
+    format!(
+        "{count} {}",
+        noun_form(u64::try_from(count).unwrap_or(u64::MAX), noun)
+    )
+}
+
+/// Say so when the history behind a report is cut by a shallow clone.
+fn write_shallow_note(text: &mut String, shallow: bool) -> std::fmt::Result {
+    if shallow {
         writeln!(text, "  history is cut by a shallow clone")?;
     }
-    Ok(text)
+    Ok(())
 }
 
 /// Render `seam` for a reader.
@@ -603,22 +639,20 @@ fn render_history(report: &HistoryReport) -> Result<String> {
 /// # Errors
 ///
 /// Returns an error only if formatting into a string fails, which it does not.
-fn render_evaluation(evaluation: &codehelion_seam::Evaluation) -> Result<String> {
+fn render_evaluation(evaluation: &codehelion_seam::Evaluation, shallow: bool) -> Result<String> {
     let mut text = String::new();
+    let basis = basis_text(&evaluation.range, &evaluation.settings_digest);
     if evaluation.seams.is_empty() {
         writeln!(
             text,
             "seams: none written down; add a [[seam]] entry to codehelion.toml to track one"
         )?;
+        writeln!(text, "  {basis}")?;
+        write_shallow_note(&mut text, shallow)?;
         return Ok(text);
     }
-    writeln!(
-        text,
-        "seams: {} over {} commits (settings {})",
-        evaluation.seams.len(),
-        evaluation.range.commits,
-        abbreviated_digest(&evaluation.settings_digest)
-    )?;
+    writeln!(text, "seams: {} {basis}", evaluation.seams.len())?;
+    write_shallow_note(&mut text, shallow)?;
     for metrics in &evaluation.seams {
         write!(
             text,
@@ -644,15 +678,15 @@ fn render_evaluation(evaluation: &codehelion_seam::Evaluation) -> Result<String>
 /// # Errors
 ///
 /// Returns an error only if formatting into a string fails, which it does not.
-fn render_suggestion(suggestion: &codehelion_seam::Suggestion) -> Result<String> {
+fn render_suggestion(suggestion: &codehelion_seam::Suggestion, shallow: bool) -> Result<String> {
     let mut text = String::new();
     writeln!(
         text,
-        "seam candidates: {} over {} commits (settings {})",
+        "seam candidates: {} {}",
         suggestion.candidates.len(),
-        suggestion.range.commits,
-        abbreviated_digest(&suggestion.settings_digest)
+        basis_text(&suggestion.range, &suggestion.settings_digest)
     )?;
+    write_shallow_note(&mut text, shallow)?;
     if suggestion.candidates.is_empty() {
         writeln!(
             text,
@@ -693,17 +727,14 @@ fn render_guard(report: &codehelion_seam::GuardReport, ledger_seams: usize) -> R
         writeln!(text, "guard: no seams are written down in codehelion.toml")?;
         return Ok(text);
     }
-    let seams = noun_form(u64::try_from(ledger_seams).unwrap_or(u64::MAX), "seam");
+    let seams = counted(ledger_seams, "seam");
     if report.is_empty() {
-        writeln!(
-            text,
-            "guard: {ledger_seams} {seams}, none changed on one side only"
-        )?;
+        writeln!(text, "guard: {seams}, none changed on one side only")?;
         return Ok(text);
     }
     writeln!(
         text,
-        "guard: {} of {ledger_seams} {seams} changed on one side only",
+        "guard: {} of {seams} changed on one side only",
         report.seams.len()
     )?;
     for verdict in &report.seams {

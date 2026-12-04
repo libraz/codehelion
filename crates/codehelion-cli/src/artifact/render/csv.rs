@@ -8,8 +8,9 @@ use super::{
 };
 use crate::artifact::correlation::AttributionBasis;
 use crate::artifact::model::{
-    ARTIFACT_CSV_HEADER, ARTIFACT_FACTS, ArtifactReport, SourceMapResolutionStatus, column,
-    family_label, ownership_label, report_assumptions,
+    ARTIFACT_CSV_HEADER, ARTIFACT_FACTS, ArtifactReport, CAPABILITY_FACTS, CORRELATION_FACTS,
+    SourceMapResolutionStatus, column, dead_code_unavailability, family_label, ownership_label,
+    report_assumptions,
 };
 use crate::artifact::{Context, Result, Write, csv};
 
@@ -21,7 +22,14 @@ pub(in crate::artifact) fn render_csv(report: &ArtifactReport, out: &mut impl Wr
     // The full names behind a fingerprint, or empty when none is named.
     let name_of = |fingerprint: &str| csv(&joined_names(&names, fingerprint));
     let mut summary = artifact_csv_row("summary", report);
-    write_fact_columns(ARTIFACT_FACTS, report, ARTIFACT_CSV_HEADER, &mut summary)?;
+    for facts in [ARTIFACT_FACTS, CORRELATION_FACTS, CAPABILITY_FACTS] {
+        write_fact_columns(facts, report, ARTIFACT_CSV_HEADER, &mut summary)?;
+    }
+    // Text states why reachability is withheld; an empty field here is a
+    // verdict that was computed.
+    if report.dead_code.is_none() {
+        summary[column::DEAD_CODE_UNAVAILABLE_REASON] = csv(dead_code_unavailability(report));
+    }
     // Every size category the classification states, written to the column
     // that carries it. Walking the same list the text and JSON renderings walk
     // is what keeps a category from being reachable in two formats out of
@@ -63,6 +71,8 @@ pub(in crate::artifact) fn render_csv(report: &ArtifactReport, out: &mut impl Wr
         row[column::IDENTITY_BY_ORDER] = symbol.identity_by_order.to_string();
         row[column::OWNER] = csv(&symbol.owner);
         ownership_label(symbol.ownership).clone_into(&mut row[column::OWNERSHIP]);
+        row[column::EXPORTED] = symbol.exported.to_string();
+        row[column::SIZE_INFERRED] = symbol.size_inferred.to_string();
         write_artifact_csv_row(out, &row)?;
     }
     if let Some(variant) = &report.build_variant {

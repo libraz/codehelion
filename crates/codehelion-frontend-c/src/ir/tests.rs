@@ -578,3 +578,56 @@ fn a_numeric_suffix_does_not_decide_the_literal_kind_in_either_mode() {
         );
     }
 }
+
+/// What extracting signatures from a hostile file has to stay under. The
+/// bound separates work linear in the declarator from work quadratic or worse
+/// in it, not a quick machine from a loaded one.
+const LINEAR_SIGNATURE_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[test]
+fn a_function_with_very_many_parameters_gets_its_signature_in_linear_time() {
+    use core::fmt::Write as _;
+
+    let count = 50_000;
+    let mut source = String::from("int wide(");
+    for index in 0..count {
+        let _ = write!(source, "int p{index}, ");
+    }
+    source.push_str("int last) { return 0; }");
+
+    let started = std::time::Instant::now();
+    let file = parse(&source);
+    let elapsed = started.elapsed();
+
+    assert_eq!(file.signatures.len(), 1, "the wide signature is kept");
+    assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
+}
+
+#[test]
+fn a_deeply_nested_declarator_is_bounded_not_quadratic() {
+    // Each nested call makes every parameter reference below it climb one more
+    // ancestor, so the climb has to be bounded by the declarator's depth cap.
+    let nesting = 500;
+    let expression = format!("{}n{}", "g(n,".repeat(nesting), ")".repeat(nesting));
+    let source = format!("void f(int n, int a[{expression}]) {{}}");
+
+    let started = std::time::Instant::now();
+    let file = parse(&source);
+    let elapsed = started.elapsed();
+
+    assert!(
+        file.signatures.is_empty(),
+        "a declarator past the depth cap carries no signature"
+    );
+    assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
+}
+
+#[test]
+fn a_nested_declarator_within_the_depth_cap_keeps_its_signature() {
+    let nesting = 20;
+    let expression = format!("{}n{}", "g(n,".repeat(nesting), ")".repeat(nesting));
+    let source = format!("void f(int n, int a[{expression}]) {{}}");
+
+    let file = parse(&source);
+    assert_eq!(file.signatures.len(), 1, "{:?}", file.signatures);
+}

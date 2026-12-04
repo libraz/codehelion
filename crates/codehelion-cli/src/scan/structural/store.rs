@@ -81,7 +81,9 @@ pub(super) fn record(
         &inputs.variant.fingerprint(),
         &ReuseIdentity {
             detector_versions: &detector_versions,
-            baseline_digest: summary.baseline_digest.as_deref(),
+            summary,
+            config_source: &inputs.configuration.source,
+            config_path: inputs.configuration.path.as_deref(),
             tree: &current_tree,
             compiler_helpers: &compiler_helpers,
             compiler_units: &compiler_units,

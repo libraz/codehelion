@@ -30,6 +30,15 @@ roots cannot tell apart either: those are numbered in file order and marked
 The same tree, read the same way, always produces the same ids and the same group
 order.
 
+A group id is one recipe for every kind of group: it hashes the deduplicated set
+of the members' content, so the same members name the same group in any order, an
+extra copy of known content leaves it alone, and no member is singled out. A
+Structural group of similar members is not named by its medoid, because the medoid
+is chosen over a whole component and an edit outside the group could move it.
+Member content is stored raw in every class. The recipe is versioned
+(`fp-schema-v2`); a change to it changes the ids, and a baseline recorded under
+another version has to be recreated.
+
 ## Group ids and occurrence ids are not interchangeable
 
 The id in a group's heading is the **group's**. It is what
@@ -44,7 +53,8 @@ codehelion explain 64f5bc34
 codehelion explain 64f5bc34 --format json
 ```
 
-A prefix is accepted as long as it is unambiguous; the report prints one short
+A prefix is accepted as long as it is unambiguous and has at least 8 hex digits
+(`codehelion explain 64f5bc3` is refused); the report prints one short
 enough to type and long enough to be unique in that run, and `-vv` prints
 identifiers in full.
 

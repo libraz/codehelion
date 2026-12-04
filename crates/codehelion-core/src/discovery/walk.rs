@@ -147,9 +147,9 @@ pub(super) fn collect(root: &Path, settings: &WalkSettings) -> WalkOutput {
                 // would have used is the difference between a scan that has no
                 // build settings and one that says why.
                 MetadataKind::CompileCommands => output.compile_commands.push(path.to_path_buf()),
-                // A manifest has no such channel and is read whole, so the
-                // ceiling applies to it here and the count above is all the
-                // report has to say about it.
+                // A manifest has no such channel, so the ceiling applies to
+                // it here, again when it is read, and the count above is all
+                // the report has to say about it.
                 MetadataKind::Manifest => {
                     if byte_len <= settings.max_file_bytes {
                         output.manifests.push(path.to_path_buf());
@@ -199,14 +199,16 @@ pub(super) fn collect(root: &Path, settings: &WalkSettings) -> WalkOutput {
             output.walk_errors += 1;
             continue;
         };
-        if metadata.len() > settings.max_file_bytes {
-            output.too_large += 1;
-            continue;
-        }
+        // Only a path the run would have compared is worth a count, and an
+        // oversized source still says which grammar the tree's headers follow.
         let Some(classification) = classify(path, settings.header_policy) else {
             continue;
         };
         output.evidence.observe(classification);
+        if metadata.len() > settings.max_file_bytes {
+            output.too_large += 1;
+            continue;
+        }
         // A header still awaiting the tree-wide verdict could end up as either
         // language, so it survives the walk while either one is enabled and is
         // filtered again once discovery has settled it.
@@ -246,4 +248,47 @@ fn recognised_metadata(path: &Path) -> Option<(MetadataKind, u64)> {
     };
     let metadata = std::fs::metadata(path).ok()?;
     metadata.is_file().then_some((kind, metadata.len()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const CEILING: u64 = 1024;
+
+    fn settings() -> WalkSettings {
+        WalkSettings {
+            respect_gitignore: true,
+            max_file_bytes: CEILING,
+            header_policy: HeaderPolicy::Detect,
+            selection: LanguageSelection::default(),
+            follow_links: false,
+        }
+    }
+
+    /// The size ceiling counts only what the run would have compared, and an
+    /// oversized source is still evidence for the grammar of the headers.
+    #[test]
+    fn only_a_classified_file_over_the_ceiling_is_too_large_and_it_still_votes() {
+        let dir = tempfile::tempdir().unwrap();
+        let oversized = "x".repeat(usize::try_from(CEILING).unwrap() * 3);
+        std::fs::write(dir.path().join("data.bin"), &oversized).unwrap();
+        std::fs::write(dir.path().join("big.c"), format!("/* {oversized} */\n")).unwrap();
+        std::fs::write(dir.path().join("api.h"), "int api(void);\n").unwrap();
+
+        let walked = collect(dir.path(), &settings());
+
+        assert_eq!(
+            walked.too_large, 1,
+            "only big.c is a source over the ceiling"
+        );
+        assert_eq!(walked.evidence.verdict(), Some(Language::C));
+        let candidates: Vec<_> = walked
+            .candidates
+            .iter()
+            .map(|candidate| candidate.relative_path.clone())
+            .collect();
+        assert_eq!(candidates, [PathBuf::from("api.h")]);
+    }
 }

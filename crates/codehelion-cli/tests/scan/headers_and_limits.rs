@@ -280,8 +280,25 @@ fn a_distrusting_scan_does_not_reuse_a_run_that_trusted_the_tree() {
         "a recording made under the default ceilings answered a distrusting scan"
     );
     assert!(
-        reused(&["--untrusted"]),
-        "a second distrusting scan should reuse the first one"
+        !reused(&["--untrusted"]),
+        "a distrusting scan read back history from the database the tree holds"
+    );
+
+    // A database the operator names outside the tree keeps its history.
+    let state = tempfile::tempdir().expect("state dir");
+    let db = state.path().join("audit.db");
+    let db = db.to_str().expect("UTF-8 temp path");
+    assert!(
+        !reused(&["--db", db]),
+        "a fresh database has nothing to reuse"
+    );
+    assert!(
+        !reused(&["--untrusted", "--db", db]),
+        "a recording made under the default ceilings answered a distrusting scan"
+    );
+    assert!(
+        reused(&["--untrusted", "--db", db]),
+        "a second distrusting scan should reuse the first one from an outside database"
     );
 }
 

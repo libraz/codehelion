@@ -30,7 +30,7 @@ codehelion seam --suggest             # 共変更だけから候補を挙げる
 codehelion seam --no-record           # 計測はするが残さない
 codehelion guard                      # 作業ツリーを台帳に照らす
 codehelion guard --since v0.4.0       # 代わりに revision 範囲を見る
-codehelion guard --paths crates/codehelion-frontend-c/src/lex.rs
+codehelion guard --paths crates/codehelion-frontend-c/src/lexer.rs
 codehelion guard --deny-asymmetric    # 非対称変更があれば exit 3
 ```
 
@@ -66,6 +66,8 @@ codehelion guard --deny-asymmetric    # 非対称変更があれば exit 3
 
 記録はこのコマンドを走らせた目的ではないので、記録に失敗しても実行そのものは失敗しません。書き込めないチェックアウトや、このビルドが開けないデータベースが奪うのは、次の実行が持てたはずの比較対象だけです。レポートはそのまま出力され、失敗は shallow な履歴と同じく標準エラー出力への警告になります。この実行が求められていた答えは、あくまで数値のほうです。
 
+shallow clone の評価も記録しません。その範囲は他者の depth 設定で切られており、`--until` と同じく問いが短くなるだけだからです。
+
 `history` と `guard` はデータベースを一切開きません。`history` が報告するのは範囲の広さであって、その中のコードについて何かを述べるものではありません。`guard` は目の前の変更を判定するものであり、それには台帳と作業ツリーがあれば足ります。ここで記録済みの実行を要求すれば、この問いを訊く価値のあるチェックアウトでこそ、答えられなくなります。
 
 ## 候補提示と、昇格を人が行う理由
@@ -93,6 +95,8 @@ coupling(a, b)    = min(confidence(a→b), confidence(b→a))
 - fix かどうかは Conventional Commits の prefix だけで決めます。メッセージ本文に対する自然言語の検索は行いません。
 - マージコミットは第一親だけを辿ります。
 - `seam` の出力（`--suggest` を含む）には、算出に使った設定のダイジェストと、読んだ範囲の最初と最後のコミットが入ります。`history` には範囲が入ります。これが無いと、動いたのが数値なのか設定なのかを区別できません。
+- 評価と一緒に記録されるダイジェストが覆うのは `breach-window` と `history-limit` だけで、件数が依存する設定に限られます。`--suggest` だけが読むしきい値は、比較を終わらせません。`since` の行が評価を前の評価と比べるのは、両者がそのダイジェストと同じ最初のコミットを持つときだけです。
+- `seam` と `seam --suggest` の JSON は `shallow` を持ち、履歴が shallow clone で切られていたかを示します。`guard` の JSON は、台帳が空のとき（変更を読まなかったとき）`changed_paths` を `null` にします。
 
 ## 履歴に対する要求
 

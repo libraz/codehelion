@@ -111,6 +111,9 @@ pub(super) fn semantic_partitions(
 
 /// Split a C/C++ scan by the exact command-derived build variant.
 ///
+/// Only configurations that a scanned translation unit uses form a partition,
+/// so the partition count is bounded by the scanned sources.
+///
 pub(super) fn cpp_partitions(
     discovered: &DiscoveryReport,
     sources: &[SourceUnit],
@@ -154,7 +157,7 @@ pub(super) fn cpp_partitions(
                     },
                 );
             }
-            let selected = sources
+            let selected: Vec<SourceUnit> = sources
                 .iter()
                 .filter(|source| {
                     source.is_header
@@ -163,6 +166,11 @@ pub(super) fn cpp_partitions(
                 })
                 .cloned()
                 .collect();
+            // A configuration that no scanned translation unit uses has
+            // nothing to analyse; headers are read under the ones that do.
+            if selected.iter().all(|source| source.is_header) {
+                return None;
+            }
             Some(SemanticPartition {
                 variant: BuildVariant::semantic(languages, discovered.header_language, vec![build]),
                 sources: selected,
@@ -1232,12 +1240,18 @@ pub(super) fn semantic_variant_fingerprint(variant: &BuildVariant) -> Result<[u8
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use std::path::PathBuf;
 
     use codehelion_core::discovery::{ContentHash, TargetKind};
 
-    use super::{Language, SourceUnit, answered_by_file, path_key, semantic};
+    use codehelion_core::discovery::{
+        BuildVariant, CompileCommands, DiscoveryReport, LanguageSelection, SkipReport,
+    };
+
+    use super::{Language, SourceUnit, answered_by_file, path_key, semantic, semantic_partitions};
+    use crate::config::Config;
 
     fn source(relative: &str) -> SourceUnit {
         SourceUnit {
@@ -1284,5 +1298,55 @@ mod tests {
                 source.relative_path.display()
             );
         }
+    }
+
+    /// A database naming only files outside the scan forms no command
+    /// partition, however many configurations it holds, and the headers land
+    /// once in the no-build partition.
+    #[test]
+    fn configurations_without_a_scanned_unit_form_no_partition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("compile_commands.json");
+        let entries: Vec<String> = (0..5)
+            .map(|n| {
+                format!(
+                    r#"{{"directory": "/elsewhere", "file": "/elsewhere/m{n}.cpp",
+                        "arguments": ["clang++", "-DVARIANT={n}", "-c", "/elsewhere/m{n}.cpp"]}}"#
+                )
+            })
+            .collect();
+        std::fs::write(&path, format!("[{}]", entries.join(","))).unwrap();
+        let mut header = source("include/a.hpp");
+        header.is_header = true;
+        let sources = [source("src/a.cpp"), header];
+        let discovery = DiscoveryReport {
+            units: Vec::new(),
+            build_variant: BuildVariant::structural(LanguageSelection::default(), Language::Cpp),
+            header_language: Language::Cpp,
+            packages: Vec::new(),
+            suppressed_generated: Vec::new(),
+            skipped: SkipReport::default(),
+            compile_commands: Some(CompileCommands::read(&path).unwrap()),
+            compile_commands_error: None,
+        };
+
+        let partitions = semantic_partitions(
+            &discovery,
+            &sources,
+            &Config::default(),
+            None,
+            std::path::Path::new("/w"),
+            std::time::Duration::from_millis(1),
+        )
+        .unwrap();
+
+        assert_eq!(partitions.len(), 1, "only the no-build partition remains");
+        assert!(partitions[0].commands.is_empty());
+        let headers = partitions[0]
+            .sources
+            .iter()
+            .filter(|source| source.is_header)
+            .count();
+        assert_eq!(headers, 1, "the header is held once");
     }
 }

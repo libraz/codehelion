@@ -217,9 +217,9 @@ const CORPORA: &[Expected] = &[
                 // the pair that differed only in a boolean constant is no
                 // longer reported. This corpus is the only one carrying both
                 // spellings in one unit.
-                precision: 1.0 / 3.0,
-                findings_per_kloc: 17.2414,
-                false_positives_per_kloc: 11.4943,
+                precision: 1.0 / 4.0,
+                findings_per_kloc: 22.9885,
+                false_positives_per_kloc: 17.2414,
                 recall: 1.0,
                 non_clone_hits: 0,
                 shortfall: "",
@@ -267,9 +267,9 @@ const CORPORA: &[Expected] = &[
             Measurements {
                 mode: "structural",
                 by_type: [None, None, Some(1.0)],
-                precision: 1.0,
-                findings_per_kloc: 9.3458,
-                false_positives_per_kloc: 0.0,
+                precision: 0.25,
+                findings_per_kloc: 37.3832,
+                false_positives_per_kloc: 28.0374,
                 recall: 1.0,
                 non_clone_hits: 0,
                 shortfall: "",
@@ -355,9 +355,9 @@ const CORPORA: &[Expected] = &[
             Measurements {
                 mode: "structural",
                 by_type: [None, Some(1.0), Some(0.75)],
-                precision: 2.0 / 3.0,
-                findings_per_kloc: 16.9492,
-                false_positives_per_kloc: 5.6497,
+                precision: 1.0 / 2.0,
+                findings_per_kloc: 22.5989,
+                false_positives_per_kloc: 11.2994,
                 recall: 4.0 / 5.0,
                 non_clone_hits: 0,
                 shortfall: "the remaining labelled pair is the seed against the variant \

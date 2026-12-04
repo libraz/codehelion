@@ -453,3 +453,64 @@ fn a_baseline_within_the_ceiling_is_read_whole() {
 
     assert_eq!(Baseline::load(&path).unwrap(), baseline);
 }
+
+/// A file that repeats a group in one partition, or a build variant across
+/// two, would have its counts taken over entries the matching collapses, so it
+/// is refused rather than read.
+#[test]
+fn a_baseline_repeating_a_group_or_a_build_variant_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("baseline.json");
+
+    let mut repeated_group =
+        Baseline::from_run(&origin(), &[group("aa11")], "2026-07-27T01:00:00Z");
+    let entry = repeated_group.partitions[0].entries[0].clone();
+    repeated_group.partitions[0].entries.push(entry);
+    repeated_group.write(&path, true).unwrap();
+    let err = Baseline::load(&path).expect_err("a repeated group");
+    assert!(
+        format!("{err:#}").contains("lists group aa11 more than once"),
+        "{err:#}"
+    );
+
+    let mut repeated_variant =
+        Baseline::from_run(&origin(), &[group("aa11")], "2026-07-27T01:00:00Z");
+    let mut twin = repeated_variant.partitions[0].clone();
+    twin.entries[0].group = "bb22".to_string();
+    repeated_variant.partitions.push(twin);
+    repeated_variant.write(&path, true).unwrap();
+    let err = Baseline::load(&path).expect_err("a repeated build variant");
+    assert!(
+        format!("{err:#}").contains("more than one partition for build variant abcdef0123456789"),
+        "{err:#}"
+    );
+
+    // The same group under two different variants is two entries, not one.
+    let mut second = origin();
+    second.id = 8;
+    second.variant_fingerprint = "1122334455667788".to_string();
+    let distinct = Baseline::from_runs(
+        &[
+            (origin(), vec![group("aa11")]),
+            (second, vec![group("aa11")]),
+        ],
+        "2026-07-27T01:00:00Z",
+    )
+    .unwrap();
+    distinct.write(&path, true).unwrap();
+    assert_eq!(Baseline::load(&path).unwrap(), distinct);
+}
+
+/// A committed baseline can carry any token count, so a total over it
+/// saturates instead of wrapping or aborting the scan.
+#[test]
+fn token_totals_over_a_baseline_saturate() {
+    assert_eq!(
+        duplicated_tokens([u64::MAX, u64::MAX].into_iter(), 0),
+        u64::MAX
+    );
+    assert_eq!(
+        duplicated_tokens([u64::MAX, 7].into_iter(), 7),
+        u64::MAX - 7
+    );
+}

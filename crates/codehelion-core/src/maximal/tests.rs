@@ -119,6 +119,49 @@ fn a_run_contained_in_a_longer_one_is_absorbed() {
 }
 
 #[test]
+fn an_absorbed_seed_stays_available_as_a_fallback() {
+    let pairs = vec![
+        seed(window(0, 0, 0, 0, 8), window(1, 0, 0, 0, 8)),
+        seed(window(0, 0, 1, 2, 4), window(1, 0, 1, 2, 4)),
+    ];
+    let set = consolidate(&pairs, &MaximalConfig::default());
+    // The reported run is not repeated; the run it absorbed is offered.
+    assert_eq!(set.fallback.len(), 1);
+    let fallback = &set.fallback[0];
+    assert_eq!(fallback.statements, 4);
+    assert_eq!(
+        fallback
+            .occurrences
+            .iter()
+            .map(|side| (side.file, side.run.block, side.run.start))
+            .collect::<Vec<_>>(),
+        vec![(0, 1, 2), (1, 1, 2)]
+    );
+}
+
+#[test]
+fn every_seed_of_a_folded_run_stays_available_as_a_fallback() {
+    let pairs: Vec<CandidatePair> = (0..3)
+        .map(|i| seed(window(0, 0, 0, i, 4), window(1, 0, 0, i + 2, 4)))
+        .collect();
+    let set = consolidate(&pairs, &MaximalConfig::default());
+    assert_eq!(set.regions.len(), 1);
+    let mut starts: Vec<(u32, u32)> = set
+        .fallback
+        .iter()
+        .map(|shared| {
+            (
+                shared.occurrences[0].run.start,
+                shared.occurrences[1].run.start,
+            )
+        })
+        .collect();
+    starts.sort_unstable();
+    assert_eq!(starts, vec![(0, 2), (1, 3), (2, 4)]);
+    assert!(set.fallback.iter().all(|shared| shared.statements == 4));
+}
+
+#[test]
 fn range_index_absorbs_a_large_nested_bucket_without_crossing_spans() {
     let outer = seed(
         ranged_window(

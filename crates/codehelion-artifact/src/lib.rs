@@ -669,7 +669,7 @@ pub fn detect_format(bytes: &[u8]) -> Option<ArtifactFormat> {
 /// `MZ` alone also names historical DOS executables, so treating it as PE/COFF
 /// would promise a backend for bytes the parser cannot read. COFF has no DOS
 /// header; its file-header machine value is the only inexpensive dispatch fact.
-fn is_pe_coff(bytes: &[u8]) -> bool {
+pub(crate) fn is_pe_coff(bytes: &[u8]) -> bool {
     if is_coff_machine(bytes) {
         return true;
     }

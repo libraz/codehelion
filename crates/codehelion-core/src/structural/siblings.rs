@@ -1141,8 +1141,16 @@ mod tests {
             per_group_cap: 8,
             total_cap: 1,
         };
-        // The group whose signature four units share owns the lower group
-        // index, so only the share count can put the rarer one first.
+        // Group order follows content fingerprints, so the groups are named by
+        // a member; the widened run below flips the survivor, which only the
+        // share count can do.
+        let group_holding = |groups: &GroupingSet, unit: usize| {
+            groups
+                .groups
+                .iter()
+                .position(|group| group.members.contains(&unit))
+                .expect("the fixture groups this unit")
+        };
         let (siblings, stats) = sweep_signature_siblings(
             &groups,
             &units,
@@ -1156,7 +1164,7 @@ mod tests {
         assert_eq!(stats.accepted, 1);
         assert_eq!(stats.total_cap_dropped, 2);
         assert_eq!(siblings.len(), 1);
-        assert_eq!(siblings[0].group, 1);
+        assert_eq!(siblings[0].group, group_holding(&groups, 4));
         assert_eq!(siblings[0].siblings[0].unit, 5);
         assert_eq!(siblings[0].siblings[0].signature_units, Some(3));
 
@@ -1176,7 +1184,7 @@ mod tests {
         assert_eq!(widened_stats.accepted, 1);
         assert_eq!(widened_stats.total_cap_dropped, 2);
         assert_eq!(widened.len(), 1);
-        assert_eq!(widened[0].group, 0);
+        assert_eq!(widened[0].group, group_holding(&groups, 0));
         assert_eq!(widened[0].siblings[0].signature_units, Some(4));
     }
 

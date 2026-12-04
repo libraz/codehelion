@@ -5,10 +5,12 @@
 //! enclosing template declarations into [`GenericBinding`]s, and the compact
 //! walkers here replace every reference to one with its role and index.
 
+use std::collections::HashMap;
+
 use tree_sitter::Node;
 
 use super::emit::{push_signature_generic, push_signature_token};
-use super::navigate::{declarator_leaf, node_contains, node_text};
+use super::navigate::{Lineage, declarator_leaf, is_default_child, node_contains, node_text};
 use super::{ATOMIC_TOKEN_KINDS, COMMENT_KIND};
 
 pub(super) fn containing_template(mut node: Node<'_>) -> Option<Node<'_>> {
@@ -34,11 +36,55 @@ pub(super) struct GenericBinding {
     parameter_end: usize,
 }
 
+/// The generic bindings of one signature, in declaration order, indexed by
+/// spelling and by parameter range so that a lookup per token or per template
+/// parameter does not scan the list.
+#[derive(Debug, Default)]
+pub(super) struct GenericBindings {
+    list: Vec<GenericBinding>,
+    by_name: HashMap<String, Vec<usize>>,
+    by_parameter: HashMap<(usize, usize), usize>,
+}
+
+impl GenericBindings {
+    fn push(&mut self, binding: GenericBinding) {
+        let at = self.list.len();
+        if let Some(name) = &binding.name {
+            self.by_name.entry(name.clone()).or_default().push(at);
+        }
+        self.by_parameter
+            .entry((binding.parameter_start, binding.parameter_end))
+            .or_insert(at);
+        self.list.push(binding);
+    }
+
+    /// Whether some binding is spelled `name`.
+    pub(super) fn declares(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    /// The bindings spelled `name`.
+    fn named(&self, name: &str) -> impl Iterator<Item = &GenericBinding> {
+        self.by_name
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|&at| &self.list[at])
+    }
+
+    /// The binding declared by the parameter covering exactly `start..end`.
+    fn for_parameter(&self, start: usize, end: usize) -> Option<&GenericBinding> {
+        self.by_parameter
+            .get(&(start, end))
+            .map(|&at| &self.list[at])
+    }
+}
+
 #[derive(Debug, Default)]
 pub(super) struct GenericContext<'tree> {
     pub(super) templates: Vec<Node<'tree>>,
     pub(super) requires: Vec<Node<'tree>>,
-    pub(super) bindings: Vec<GenericBinding>,
+    pub(super) bindings: GenericBindings,
 }
 
 pub(super) fn c_family_template_context<'tree>(
@@ -55,8 +101,8 @@ pub(super) fn c_family_template_context<'tree>(
     }
     templates.reverse();
 
-    let mut bindings: Vec<GenericBinding> = Vec::new();
-    let mut role_counts = std::collections::HashMap::<&'static str, usize>::new();
+    let mut bindings = GenericBindings::default();
+    let mut role_counts = HashMap::<&'static str, usize>::new();
     for template in &templates {
         let parameters = template.child_by_field_name("parameters")?;
         let mut cursor = parameters.walk();
@@ -81,11 +127,7 @@ pub(super) fn c_family_template_context<'tree>(
             };
             let name =
                 name_node.and_then(|name_node| node_text(&name_node, source).map(str::to_owned));
-            if name.as_ref().is_some_and(|name| {
-                bindings
-                    .iter()
-                    .any(|binding| binding.name.as_deref() == Some(name.as_str()))
-            }) {
+            if name.as_ref().is_some_and(|name| bindings.declares(name)) {
                 return None;
             }
             let index = *role_counts.entry(role).or_insert(0);
@@ -157,7 +199,7 @@ pub(super) fn containing_template_requires(mut node: Node<'_>) -> Option<Node<'_
 pub(super) fn template_arguments(
     node: Node<'_>,
     source: &str,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut lists = Vec::new();
     let mut pending = vec![node];
@@ -166,11 +208,12 @@ pub(super) fn template_arguments(
             lists.push(current);
             continue;
         }
+        let default = current.child_by_field_name("default_value");
         let mut cursor = current.walk();
         pending.extend(
             current
                 .named_children(&mut cursor)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     lists.sort_unstable_by_key(Node::start_byte);
@@ -181,21 +224,14 @@ pub(super) fn template_arguments(
         .join(" ")
 }
 
-pub(super) fn is_default_value_child(parent: Node<'_>, child: Node<'_>) -> bool {
-    parent
-        .child_by_field_name("default_value")
-        .is_some_and(|default| {
-            default.start_byte() == child.start_byte() && default.end_byte() == child.end_byte()
-        })
-}
-
 pub(super) fn compact_node_with_generics(
     node: Node<'_>,
     source: &str,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut out = String::new();
     let mut cursor = node.walk();
+    let mut lineage = Lineage::of(node);
     loop {
         let current = cursor.node();
         let kind = current.kind();
@@ -203,13 +239,15 @@ pub(super) fn compact_node_with_generics(
             && !ATOMIC_TOKEN_KINDS.contains(&kind)
             && current.child_count() > 0;
         if descend && cursor.goto_first_child() {
+            lineage.descend(current);
             continue;
         }
         if !descend && kind != COMMENT_KIND {
             let start = current.start_byte();
             let finish = current.end_byte();
             if finish > start
-                && let Some(binding) = generic_binding_for_token(current, source, generic_bindings)
+                && let Some(binding) =
+                    generic_binding_for_token(current, &lineage, source, generic_bindings)
             {
                 push_signature_generic(&mut out, binding);
             } else if finish > start
@@ -219,12 +257,15 @@ pub(super) fn compact_node_with_generics(
             }
         }
         loop {
+            let here = cursor.node();
             if cursor.goto_next_sibling() {
+                lineage.advance(here);
                 break;
             }
             if !cursor.goto_parent() {
                 return out;
             }
+            lineage.ascend();
         }
     }
 }
@@ -232,7 +273,7 @@ pub(super) fn compact_node_with_generics(
 pub(super) fn compact_template_parameters(
     parameters: Node<'_>,
     source: &str,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut out = String::new();
     let mut cursor = parameters.walk();
@@ -249,12 +290,11 @@ pub(super) fn compact_template_parameters(
 fn compact_template_parameter(
     parameter: Node<'_>,
     source: &str,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
-    let Some(binding) = generic_bindings.iter().find(|binding| {
-        binding.parameter_start == parameter.start_byte()
-            && binding.parameter_end == parameter.end_byte()
-    }) else {
+    let Some(binding) =
+        generic_bindings.for_parameter(parameter.start_byte(), parameter.end_byte())
+    else {
         return compact_node_with_generics(parameter, source, generic_bindings);
     };
     let name = template_parameter_name(parameter);
@@ -266,6 +306,7 @@ fn compact_template_parameter(
     let mut out = String::new();
     let mut inserted = false;
     let mut cursor = parameter.walk();
+    let mut lineage = Lineage::of(parameter);
     loop {
         let current = cursor.node();
         let kind = current.kind();
@@ -273,6 +314,7 @@ fn compact_template_parameter(
             && !ATOMIC_TOKEN_KINDS.contains(&kind)
             && current.child_count() > 0;
         if descend && cursor.goto_first_child() {
+            lineage.descend(current);
             continue;
         }
         if !descend && kind != COMMENT_KIND {
@@ -285,7 +327,7 @@ fn compact_template_parameter(
                     out.push_str(&marker);
                     inserted = true;
                 } else if let Some(generic) =
-                    generic_binding_for_token(current, source, generic_bindings)
+                    generic_binding_for_token(current, &lineage, source, generic_bindings)
                 {
                     push_signature_generic(&mut out, generic);
                 } else if let Some(text) = source.get(start..finish)
@@ -300,7 +342,9 @@ fn compact_template_parameter(
             }
         }
         loop {
+            let here = cursor.node();
             if cursor.goto_next_sibling() {
+                lineage.advance(here);
                 break;
             }
             if !cursor.goto_parent() {
@@ -309,6 +353,7 @@ fn compact_template_parameter(
                 }
                 return out;
             }
+            lineage.ascend();
         }
     }
 }
@@ -366,10 +411,11 @@ pub(super) fn compact_node_with_generics_before(
     node: Node<'_>,
     source: &str,
     end: Option<usize>,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut out = String::new();
     let mut cursor = node.walk();
+    let mut lineage = Lineage::of(node);
     loop {
         let current = cursor.node();
         let kind = current.kind();
@@ -377,13 +423,15 @@ pub(super) fn compact_node_with_generics_before(
             && !ATOMIC_TOKEN_KINDS.contains(&kind)
             && current.child_count() > 0;
         if descend && cursor.goto_first_child() {
+            lineage.descend(current);
             continue;
         }
         if !descend && kind != COMMENT_KIND {
             let start = current.start_byte();
             let finish = current.end_byte();
             if end.is_none_or(|limit| finish <= limit) && finish > start {
-                if let Some(binding) = generic_binding_for_token(current, source, generic_bindings)
+                if let Some(binding) =
+                    generic_binding_for_token(current, &lineage, source, generic_bindings)
                 {
                     push_signature_generic(&mut out, binding);
                 } else if let Some(text) = source.get(start..finish) {
@@ -392,20 +440,24 @@ pub(super) fn compact_node_with_generics_before(
             }
         }
         loop {
+            let here = cursor.node();
             if cursor.goto_next_sibling() {
+                lineage.advance(here);
                 break;
             }
             if !cursor.goto_parent() {
                 return out;
             }
+            lineage.ascend();
         }
     }
 }
 
-pub(super) fn generic_binding_for_token<'a>(
-    node: Node<'_>,
+pub(super) fn generic_binding_for_token<'a, 't>(
+    node: Node<'t>,
+    lineage: &Lineage<'t>,
     source: &str,
-    bindings: &'a [GenericBinding],
+    bindings: &'a GenericBindings,
 ) -> Option<&'a GenericBinding> {
     if !matches!(
         node.kind(),
@@ -413,31 +465,36 @@ pub(super) fn generic_binding_for_token<'a>(
     ) {
         return None;
     }
-    if node
-        .prev_sibling()
+    // Most leaves spell no binding; settle that before any ancestor is read.
+    let text = node_text(&node, source)?;
+    if !bindings.declares(text) {
+        return None;
+    }
+    if lineage
+        .previous_sibling()
         .is_some_and(|previous| previous.kind() == "::")
     {
         return None;
     }
-    if let Some(parent) = node.parent() {
-        let name_field = parent
-            .child_by_field_name("name")
-            .or_else(|| parent.child_by_field_name("field"));
-        if matches!(
+    if let Some(parent) = lineage.parent()
+        && matches!(
             parent.kind(),
             "field_expression"
                 | "qualified_identifier"
                 | "template_type"
                 | "template_method"
                 | "template_function"
-        ) && name_field.is_some_and(|name| node_contains(name, node))
-        {
+        )
+    {
+        let name_field = parent
+            .child_by_field_name("name")
+            .or_else(|| parent.child_by_field_name("field"));
+        if name_field.is_some_and(|name| node_contains(name, node)) {
             return None;
         }
     }
-    let mut ancestor = node.parent();
     let mut inside_template_arguments = false;
-    while let Some(current) = ancestor {
+    for current in lineage.outward() {
         inside_template_arguments |= current.kind() == "template_argument_list";
         if current.kind() == "function_declarator"
             && current
@@ -454,14 +511,11 @@ pub(super) fn generic_binding_for_token<'a>(
         {
             return None;
         }
-        ancestor = current.parent();
     }
-    let text = node_text(&node, source)?;
     bindings
-        .iter()
+        .named(text)
         .filter(|binding| {
-            binding.name.as_deref() == Some(text)
-                && binding.owner_start <= node.start_byte()
+            binding.owner_start <= node.start_byte()
                 && node.end_byte() <= binding.owner_end
                 && (node.start_byte() >= binding.declaration_end
                     || (node.start_byte() == binding.declaration_start

@@ -121,6 +121,89 @@ struct Run {
     len: usize,
 }
 
+/// A stretch of one file that repeats with a fixed period: a run that met or
+/// overlapped its own copy on one diagonal.
+///
+/// Such a run is the stretch's period, not two copies of it (see
+/// [`crate::maximal::adjoins`]), and so is any other run pairing two of its
+/// tiles: back-to-back tiles must produce the same outcome however many of
+/// them there are.
+#[derive(Debug, Clone, Copy)]
+struct Periodic {
+    file: usize,
+    start: usize,
+    end: usize,
+    period: usize,
+}
+
+impl Periodic {
+    /// The stretch a same-file run describes, when its two sides meet or
+    /// overlap.
+    fn of(run: &Run) -> Option<Self> {
+        let period = run.b_start.checked_sub(run.a_start)?;
+        (run.file_a == run.file_b && period > 0 && run.a_start + run.len >= run.b_start).then_some(
+            Self {
+                file: run.file_a,
+                start: run.a_start,
+                end: run.b_start + run.len,
+                period,
+            },
+        )
+    }
+
+    /// Whether `run` pairs two tiles of this stretch: both sides inside it, a
+    /// whole number of periods apart.
+    fn tiles(&self, run: &Run) -> bool {
+        run.file_a == self.file
+            && run.file_b == self.file
+            && self.start <= run.a_start
+            && run.b_start + run.len <= self.end
+            && run
+                .b_start
+                .checked_sub(run.a_start)
+                .is_some_and(|offset| offset.is_multiple_of(self.period))
+    }
+}
+
+/// Drop every run that pairs two tiles of a periodic stretch.
+///
+/// Stretches are looked up per file among those starting at or before the
+/// run, so the check reads only stretches that could hold it.
+fn drop_tiled(runs: &mut Vec<Run>, mut periodic: Vec<Periodic>) {
+    if periodic.is_empty() {
+        return;
+    }
+    periodic.sort_by_key(|stretch| (stretch.file, stretch.start));
+    runs.retain(|run| {
+        let upto = periodic
+            .partition_point(|stretch| (stretch.file, stretch.start) <= (run.file_a, run.a_start));
+        !periodic[..upto]
+            .iter()
+            .rev()
+            .take_while(|stretch| stretch.file == run.file_a)
+            .any(|stretch| stretch.tiles(run))
+    });
+}
+
+/// Whether two same-file windows are tiles of one periodic stretch: the span
+/// from the first's start to the second's end repeats with a period dividing
+/// both the window length and their offset, so every tile between them is
+/// equal too. The fragment-pass counterpart of [`Periodic::tiles`].
+fn tiles_of_one_stretch(tokens: &[Token], a: (usize, usize), b: (usize, usize)) -> bool {
+    let ((start, first_end), (second_start, end)) = if a.0 <= b.0 { (a, b) } else { (b, a) };
+    let mut period = first_end - start;
+    let mut offset = second_start - start;
+    while offset > 0 {
+        (period, offset) = (offset, period % offset);
+    }
+    period > 0
+        && tokens.get(start..end).is_some_and(|span| {
+            span.iter()
+                .zip(&span[period..])
+                .all(|(x, y)| tokens_eq(x, y))
+        })
+}
+
 /// Build one instance, resolving line range and enclosing-unit anchor.
 fn instance(
     files: &[InputFile<'_>],
@@ -465,6 +548,7 @@ pub(crate) fn raw_pass(
         .sum::<usize>();
 
     let mut runs: Vec<Run> = Vec::new();
+    let mut periodic: Vec<Periodic> = Vec::new();
     let mut extended = ExtendedRuns::default();
     'seeding: for &(_, _, postings) in &kept {
         if !budget.take_list(pairs_within(postings.len())) {
@@ -503,13 +587,17 @@ pub(crate) fn raw_pass(
                     len,
                 };
                 extended.insert(&run);
-                if fa == fb && a_start + len > b_start {
-                    continue; // self-overlapping repetition
+                if let Some(stretch) = Periodic::of(&run) {
+                    periodic.push(stretch);
+                    continue; // self-adjoining or self-overlapping repetition
                 }
                 runs.push(run);
             }
         }
     }
+    // Seeds arrive rarest-first, so a run pairing two non-adjacent tiles can
+    // be found before the run that reveals their period.
+    drop_tiled(&mut runs, periodic);
 
     let mut pairs: Vec<ClonePair> = drop_nested(runs)
         .into_iter()
@@ -635,6 +723,9 @@ pub(crate) fn fragment_pass(
                 let (fb, sb, eb) = verified[y];
                 if fa == fb && sa < eb && sb < ea {
                     continue; // overlapping ranges in one file
+                }
+                if fa == fb && tiles_of_one_stretch(files[fa].tokens, (sa, ea), (sb, eb)) {
+                    continue; // tiles of one repeating stretch, not copies
                 }
                 let a = &files[fa].tokens[sa..ea];
                 let b = &files[fb].tokens[sb..eb];
@@ -1140,6 +1231,98 @@ mod tests {
             cut.fragment_candidates < full.fragment_candidates,
             "the allowance must have stopped pairing partway: {cut:#?}"
         );
+    }
+
+    /// Raw-pass pairs over one file holding no units.
+    fn raw_pairs_of(tokens: &[Token]) -> Vec<ClonePair> {
+        let files = [InputFile { tokens, units: &[] }];
+        let config = EngineConfig {
+            min_clone_tokens: 12,
+            ..EngineConfig::default()
+        };
+        let segments = [segment::segment_ids(tokens, &[])];
+        let anchors = [segment::anchor_ids(tokens, &[])];
+        let mut stats = EngineStats::default();
+        let mut budget = PairBudget::new(config.pair_budget);
+        raw_pass(
+            &files,
+            &segments,
+            &anchors,
+            &config,
+            &mut stats,
+            &mut budget,
+        )
+    }
+
+    #[test]
+    fn back_to_back_tiles_give_the_same_outcome_however_many_there_are() {
+        // Repeated table rows: one periodic block, not copies of each other.
+        let row = "{ v1 , v2 , v3 , v4 , v5 , v6 , v7 , v8 } ,";
+        for count in 2..=4 {
+            let rows = vec![row; count].join(" ");
+            let tokens = tokens_of(&format!("table = {{ {rows} }} ;"));
+            let pairs = raw_pairs_of(&tokens);
+            assert!(
+                pairs.is_empty(),
+                "{count} tiles are one periodic block: {pairs:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn back_to_back_statement_tiles_give_the_same_outcome_however_many_there_are() {
+        // A body repeating one statement: one periodic stretch at every length.
+        let row = "emit ( v1 , v2 , v3 , v4 , v5 , v6 ) ;";
+        let config = EngineConfig {
+            min_clone_tokens: 12,
+            ..EngineConfig::default()
+        };
+        for count in 2..=6 {
+            let rows = vec![row; count].join(" ");
+            let tokens = tokens_of(&format!("fn f ( ) {{ {rows} }}"));
+            let units = [function(0, tokens.len())];
+            let files = [InputFile {
+                tokens: &tokens,
+                units: &units,
+            }];
+            let (pairs, _) = fragment_pairs(&files, &config);
+            assert!(pairs.is_empty(), "{count} tiles: {pairs:#?}");
+            let report = crate::engine::detect(&files, &config);
+            assert!(
+                report.groups.is_empty(),
+                "{count} tiles: {:#?}",
+                report.groups
+            );
+        }
+    }
+
+    #[test]
+    fn a_statement_repeated_apart_is_still_a_fragment_pair() {
+        let row = "emit ( v1 , v2 , v3 , v4 , v5 , v6 ) ;";
+        let tokens = tokens_of(&format!("fn f ( ) {{ {row} other ( ) ; {row} }}"));
+        let units = [function(0, tokens.len())];
+        let files = [InputFile {
+            tokens: &tokens,
+            units: &units,
+        }];
+        let config = EngineConfig {
+            min_clone_tokens: 12,
+            ..EngineConfig::default()
+        };
+        let (pairs, _) = fragment_pairs(&files, &config);
+        assert_eq!(pairs.len(), 1, "{pairs:#?}");
+    }
+
+    #[test]
+    fn a_copy_elsewhere_in_the_file_is_still_reported() {
+        // The same row twice, apart: two sites, not one period.
+        let row = "{ v1 , v2 , v3 , v4 , v5 , v6 , v7 , v8 } ,";
+        let tokens = tokens_of(&format!(
+            "first = {{ {row} }} ; between ( ) ; second = {{ {row} }} ;"
+        ));
+        let pairs = raw_pairs_of(&tokens);
+        assert_eq!(pairs.len(), 1, "{pairs:#?}");
+        assert_eq!(pairs[0].clone_type, CloneClass::Type1);
     }
 
     #[test]

@@ -35,6 +35,8 @@ use codehelion_store::snapshot::{
     GroupOrigin, GroupRow, MemberRow, PriorityRow, Snapshot, SummaryRow, UnitRow,
 };
 
+use crate::schema::GateOutcome;
+
 mod generation;
 
 pub use generation::{CorpusSpec, CorpusStats, generate_corpus};
@@ -72,11 +74,13 @@ pub struct ScanMeasurement {
     pub truncated_stage_examined_pairs: u64,
     /// Candidate pairs a spent pair allowance left unexamined.
     pub skipped_pairs: u64,
-    /// Whether any candidate-search resource ceiling truncated the scan.
+    /// Whether the candidate search ran to completion: `Unmet` when any
+    /// resource ceiling truncated the scan, `Unmeasured` when the report does
+    /// not say.
     ///
     /// This is the report's completeness signal. It covers ceilings whose
     /// drops are not candidate pairs, such as posting-list and bucket caps.
-    pub search_truncated: bool,
+    pub search_complete: GateOutcome,
     /// The scan report's summary lines, for context next to the numbers.
     pub summary: String,
 }
@@ -160,6 +164,17 @@ impl Slo {
         }
     }
 
+    /// Whether `measurement` stayed within the memory allowance, or never
+    /// measured it.
+    #[must_use]
+    pub const fn memory(&self, measurement: &ScanMeasurement) -> GateOutcome {
+        match measurement.max_rss_bytes {
+            None => GateOutcome::Unmeasured,
+            Some(rss) if rss > self.max_rss_bytes => GateOutcome::Unmet,
+            Some(_) => GateOutcome::Met,
+        }
+    }
+
     /// Every way `measurement` fell short of this allowance, as sentences.
     ///
     /// Empty means it met all of them. Every shortfall is reported rather than
@@ -177,17 +192,29 @@ impl Slo {
                 measurement.lines,
             ));
         }
-        if let Some(rss) = measurement.max_rss_bytes
-            && rss > self.max_rss_bytes
-        {
-            let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-            missed.push(format!(
-                "peaked at {:.0} MiB against an allowance of {:.0} MiB",
-                mib(rss),
-                mib(self.max_rss_bytes),
-            ));
+        match (self.memory(measurement), measurement.max_rss_bytes) {
+            (GateOutcome::Unmet, Some(rss)) => {
+                let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+                missed.push(format!(
+                    "peaked at {:.0} MiB against an allowance of {:.0} MiB",
+                    mib(rss),
+                    mib(self.max_rss_bytes),
+                ));
+            }
+            (GateOutcome::Unmeasured, _) => missed.push(
+                "peak memory was not measured, so the memory target could not be checked"
+                    .to_string(),
+            ),
+            _ => {}
         }
-        if measurement.search_truncated {
+        if measurement.search_complete == GateOutcome::Unmeasured {
+            missed.push(
+                "the report did not say whether the search completed, so completeness \
+                 could not be checked"
+                    .to_string(),
+            );
+        }
+        if measurement.search_complete == GateOutcome::Unmet {
             if measurement.skipped_pairs > 0 {
                 // Both numbers belong to the stages the allowance cut, which
                 // is why this branch is gated on there having been a cut: a
@@ -275,7 +302,7 @@ pub fn measure_scan(
         lines: counted.lines,
         truncated_stage_examined_pairs: counted.truncated_stage_examined_pairs,
         skipped_pairs: counted.skipped_pairs,
-        search_truncated: counted.search_truncated,
+        search_complete: counted.search_complete,
         summary: summarize(&value),
     })
 }
@@ -285,7 +312,7 @@ struct PipelineCounts {
     lines: u64,
     truncated_stage_examined_pairs: u64,
     skipped_pairs: u64,
-    search_truncated: bool,
+    search_complete: GateOutcome,
 }
 
 /// Read the analysed size and the pairing stages' own accounting out of a
@@ -304,10 +331,9 @@ fn count_pipeline(report: &serde_json::Value) -> PipelineCounts {
         lines: summary["lines"].as_u64().unwrap_or(0),
         truncated_stage_examined_pairs: 0,
         skipped_pairs: 0,
-        // A new report schema requires this field. Treat an older or malformed
-        // report as incomplete rather than allowing an absent signal to claim
-        // a complete search.
-        search_truncated: summary["search_truncated"].as_bool().unwrap_or(true),
+        // An absent signal is unmeasured: it neither claims a complete search
+        // nor reports a cut one.
+        search_complete: GateOutcome::from_search_truncated(summary["search_truncated"].as_bool()),
     };
     let Some(funnel) = summary["funnel"].as_array() else {
         return counts;

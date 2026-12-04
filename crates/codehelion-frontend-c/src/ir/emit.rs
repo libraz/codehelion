@@ -4,15 +4,38 @@
 //! recoverable, and identifier leaves that reference a declared parameter are
 //! replaced by that parameter's position.
 
+use std::collections::HashMap;
+
 use codehelion_core::ir::ByteRange;
 use tree_sitter::Node;
 
-use super::generics::{GenericBinding, generic_binding_for_token};
+use super::generics::{GenericBinding, GenericBindings, generic_binding_for_token};
 use super::navigate::{
-    is_call_callee, is_direct_parameter_callee, is_shadowed_by_requires_binding, node_contains,
-    node_text,
+    Lineage, is_call_callee, is_direct_parameter_callee, is_shadowed_by_requires_binding,
+    node_contains, node_text,
 };
 use super::{ATOMIC_TOKEN_KINDS, COMMENT_KIND};
+
+/// The function parameters an identifier may refer to, by spelling. Only the
+/// parameters declared before `before` are in scope.
+#[derive(Clone, Copy)]
+pub(super) struct ParameterScope<'a> {
+    indexes: &'a HashMap<String, usize>,
+    before: usize,
+}
+
+impl<'a> ParameterScope<'a> {
+    pub(super) const fn new(indexes: &'a HashMap<String, usize>, before: usize) -> Self {
+        Self { indexes, before }
+    }
+
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.indexes
+            .get(name)
+            .copied()
+            .filter(|&index| index < self.before)
+    }
+}
 
 pub(super) fn push_signature_generic(output: &mut String, binding: &GenericBinding) {
     use core::fmt::Write as _;
@@ -29,8 +52,8 @@ pub(super) fn compact_node_between_with_parameter_refs(
     source: &str,
     start: usize,
     excluded: &[ByteRange],
-    parameters: &[(String, usize)],
-    generic_bindings: &[GenericBinding],
+    parameters: ParameterScope<'_>,
+    generic_bindings: &GenericBindings,
 ) -> Option<String> {
     let mut compact = compact_node_with_parameter_refs(
         node,
@@ -60,11 +83,12 @@ pub(super) fn compact_node_with_parameter_refs(
     source: &str,
     excluded: &[ByteRange],
     end: Option<usize>,
-    parameters: &[(String, usize)],
-    generic_bindings: &[GenericBinding],
+    parameters: ParameterScope<'_>,
+    generic_bindings: &GenericBindings,
 ) -> Option<String> {
     let mut out = String::new();
     let mut cursor = node.walk();
+    let mut lineage = Lineage::of(node);
     loop {
         let current = cursor.node();
         let kind = current.kind();
@@ -72,6 +96,7 @@ pub(super) fn compact_node_with_parameter_refs(
             && !ATOMIC_TOKEN_KINDS.contains(&kind)
             && current.child_count() > 0;
         if descend && cursor.goto_first_child() {
+            lineage.descend(current);
             continue;
         }
         if !descend && kind != COMMENT_KIND {
@@ -85,13 +110,13 @@ pub(super) fn compact_node_with_parameter_refs(
                     .iter()
                     .any(|excluded_range| excluded_range.contains(&range))
             {
-                match parameter_reference_index(current, source, parameters) {
+                match parameter_reference_index(current, &lineage, source, parameters) {
                     Ok(Some(index)) => {
                         push_signature_parameter(&mut out, index);
                     }
                     Ok(None) => {
                         if let Some(binding) =
-                            generic_binding_for_token(current, source, generic_bindings)
+                            generic_binding_for_token(current, &lineage, source, generic_bindings)
                         {
                             push_signature_generic(&mut out, binding);
                         } else {
@@ -103,12 +128,15 @@ pub(super) fn compact_node_with_parameter_refs(
             }
         }
         loop {
+            let here = cursor.node();
             if cursor.goto_next_sibling() {
+                lineage.advance(here);
                 break;
             }
             if !cursor.goto_parent() {
                 return Some(out);
             }
+            lineage.ascend();
         }
     }
 }
@@ -136,29 +164,29 @@ fn push_signature_parameter(output: &mut String, index: usize) {
     let _ = write!(output, "p{index};");
 }
 
-fn parameter_reference_index(
-    node: Node<'_>,
+fn parameter_reference_index<'t>(
+    node: Node<'t>,
+    lineage: &Lineage<'t>,
     source: &str,
-    parameters: &[(String, usize)],
+    parameters: ParameterScope<'_>,
 ) -> Result<Option<usize>, ()> {
     if node.kind() != "identifier" {
         return Ok(None);
     }
     let text = node_text(&node, source).ok_or(())?;
-    let Some((_, index)) = parameters.iter().find(|(name, _)| name == text) else {
+    let Some(index) = parameters.index_of(text) else {
         return Ok(None);
     };
-    if is_shadowed_by_requires_binding(node, text, source)? {
+    if is_shadowed_by_requires_binding(lineage, text, source)? {
         return Err(());
     }
-    if is_call_callee(node) && !is_direct_parameter_callee(node) {
+    if is_call_callee(node, lineage) && !is_direct_parameter_callee(node, lineage) {
         return Ok(None);
     }
 
     let mut expression_context = false;
     let mut type_wrapper_context = false;
-    let mut ancestor = node.parent();
-    while let Some(current) = ancestor {
+    for current in lineage.outward() {
         let kind = current.kind();
         if matches!(
             kind,
@@ -199,10 +227,9 @@ fn parameter_reference_index(
             || kind == "fold_expression"
             || kind == "decltype"
             || kind.ends_with("_expression");
-        ancestor = current.parent();
     }
     if expression_context {
-        Ok(Some(*index))
+        Ok(Some(index))
     } else if type_wrapper_context {
         Err(())
     } else {

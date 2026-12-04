@@ -22,8 +22,8 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 /// before serving their protocol.
 pub const MEMORY_LIMIT_ENV: &str = "CODEHELION_HELPER_MAX_MEMORY_BYTES";
 
-/// Environment variable carrying the byte ceiling for files a helper reads out
-/// of the scanned tree.
+/// Environment variable carrying the byte ceiling for the files a helper reads
+/// by itself out of the scanned tree (database, manifests, Cargo configuration).
 ///
 /// Set or removed by [`spawn`] like [`MEMORY_LIMIT_ENV`], and read back through
 /// [`tree_file_ceiling`].
@@ -58,8 +58,12 @@ impl SandboxRequest {
         }
     }
 
-    /// Also bound every file the helper reads out of the scanned tree to
+    /// Also bound the files the helper reads by itself out of the scanned tree
+    /// (the compilation database, manifests and Cargo configuration) to
     /// `max_file_bytes`, the ceiling the scanner applies to the same tree.
+    ///
+    /// Source and header reads driven by the compiler are not covered; only the
+    /// memory ceiling bounds those.
     #[must_use]
     pub const fn with_file_ceiling(self, max_file_bytes: u64) -> Self {
         Self {
@@ -237,7 +241,8 @@ pub fn enforce_current_process_limit_from_environment() -> Result<(), SandboxErr
     enforce_current_process_memory_limit(max_memory_bytes)
 }
 
-/// The byte ceiling for files this helper reads out of the scanned tree.
+/// The byte ceiling for the files this helper reads by itself out of the
+/// scanned tree; compiler-driven source and header reads are not bounded by it.
 ///
 /// Unbounded when the parent requested none. A malformed value is refused at
 /// startup by [`enforce_current_process_limit_from_environment`], so it is

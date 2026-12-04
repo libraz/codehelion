@@ -337,6 +337,7 @@ pub fn evaluate_by_rule(
                     .cloned()
                     .collect(),
                 withheld: Vec::new(),
+                search_complete: results.search_complete,
             };
             let scoped_labels = LabelSet {
                 schema_version: labels.schema_version,

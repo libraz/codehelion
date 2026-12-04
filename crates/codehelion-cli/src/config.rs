@@ -62,7 +62,9 @@ pub struct Config {
     pub semantic: SemanticRules,
     /// Explicit compiler-helper locations.
     pub helpers: Helpers,
-    /// Audit-database location, relative to the repository root unless absolute.
+    /// Audit-database location. A relative path is placed under the repository
+    /// root; a configuration found in the scanned tree, or any under
+    /// `--untrusted`, must stay below the scan path and is placed there.
     pub database: PathBuf,
     /// The seam ledger: which sets of paths this project says are one thing
     /// implemented in more than one place.
@@ -239,7 +241,8 @@ pub const TEMPLATE: &str = "\
 # Literal-normalization strategy: \"preserve\", \"category\" or \"full\".
 # literal-normalization = \"full\"
 
-# Audit-database location, relative to the repository root unless absolute.
+# Audit-database location, relative to the repository root. A configuration found
+# in the scanned tree (or any under --untrusted) must stay below the scan path.
 # database = \".codehelion/audit.db\"
 
 # Frontend read-and-lex worker count; clone grouping and report rendering remain

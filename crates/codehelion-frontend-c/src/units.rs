@@ -1,8 +1,8 @@
 //! Coarse unit-boundary detection over a C-family token stream.
 //!
 //! Boundaries are the clone-report anchors: function definitions, methods
-//! (functions inside a record body), record bodies (`struct`/`union`/`class`)
-//! and, for C++, block-bodied lambdas. Detection is a delimiter-matching
+//! (functions inside a record body), record bodies (`struct`/`union`/`class`
+//! and `enum` definitions) and, for C++, block-bodied lambdas. Detection is a delimiter-matching
 //! heuristic over tokens, not a parse; in Fast mode no syntax tree is built
 //! and the preprocessor never runs.
 //!
@@ -21,9 +21,13 @@
 //! `declarator` module, so C and C++ and every rule below share one
 //! implementation of it.
 
+use std::collections::HashMap;
+
 use codehelion_core::frontend::{
     Diagnostic, DiagnosticKind, SourceSpan, Token, TokenKind, Unit, UnitKind,
 };
+
+use codehelion_core::ir::Shape;
 
 use crate::declarator::{self, DelimPairs, delim_pairs, group_close, group_open};
 use crate::dialect::Dialect;
@@ -50,13 +54,14 @@ const LAMBDA_PRECEDER_KEYWORDS: &[&str] = &[
 pub fn detect(tokens: &[Token], dialect: &Dialect) -> (Vec<Unit>, Vec<Diagnostic>) {
     let pairs = delim_pairs(tokens);
     let records = record_units(tokens, &pairs, dialect);
+    let scopes = Scopes::new(tokens, &pairs, &records);
 
-    let mut units = records.clone();
+    let mut units = records;
     let mut diagnostics = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         if token.kind == TokenKind::Punctuation
             && token.text == "{"
-            && let Some(result) = function_unit(tokens, &pairs, &records, dialect, i)
+            && let Some(result) = function_unit(tokens, &pairs, &scopes, dialect, i)
         {
             match result {
                 Ok(unit) => units.push(unit),
@@ -79,11 +84,13 @@ pub fn detect(tokens: &[Token], dialect: &Dialect) -> (Vec<Unit>, Vec<Diagnostic
     (units, diagnostics)
 }
 
-/// Record bodies: `struct`/`union` (and for C++ `class`) definitions.
+/// Record bodies: `struct`/`union` (and for C++ `class`) definitions, and
+/// `enum` definitions, which Structural mode also emits as record nodes.
 fn record_units(tokens: &[Token], pairs: &DelimPairs, dialect: &Dialect) -> Vec<Unit> {
     let mut out = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
-        if !declarator::is_record_keyword(token, dialect) {
+        let is_enum = token.kind == TokenKind::Keyword && token.text == "enum";
+        if !is_enum && !declarator::is_record_keyword(token, dialect) {
             continue;
         }
         // A record keyword inside a `template <...>` list introduces a type
@@ -97,7 +104,14 @@ fn record_units(tokens: &[Token], pairs: &DelimPairs, dialect: &Dialect) -> Vec<
         {
             continue;
         }
-        let Some(header) = declarator::record_header(tokens, pairs, i + 1) else {
+        // `enum class E` / `enum struct E` carry the scoped-enum keyword
+        // before the tag; the header starts after it.
+        let scoped = is_enum
+            && tokens.get(i + 1).is_some_and(|next| {
+                next.kind == TokenKind::Keyword && matches!(next.text.as_str(), "class" | "struct")
+            });
+        let header_start = i + 1 + usize::from(scoped);
+        let Some(header) = declarator::record_header(tokens, pairs, header_start) else {
             continue;
         };
         let Some(close) = group_close(pairs, header.body_open) else {
@@ -114,11 +128,102 @@ fn record_units(tokens: &[Token], pairs: &DelimPairs, dialect: &Dialect) -> Vec<
     out
 }
 
+/// Brace and record context of every token, computed once per file so that
+/// classifying each function candidate costs a lookup instead of a walk back
+/// over everything before it.
+struct Scopes {
+    /// The innermost `{` still open at each token.
+    enclosing_brace: Vec<Option<usize>>,
+    /// Smallest start of a record whose token range ends at a given exclusive
+    /// end.
+    record_start_by_end: HashMap<usize, usize>,
+    /// Whether each token lies strictly inside some record's range.
+    inside_record: Vec<bool>,
+}
+
+impl Scopes {
+    fn new(tokens: &[Token], pairs: &DelimPairs, records: &[Unit]) -> Self {
+        let mut enclosing_brace = Vec::with_capacity(tokens.len());
+        let mut braces: Vec<usize> = Vec::new();
+        // Brace depth at each open `(` or `[`, so that a group closing over an
+        // unclosed `{` gives it back, as a walk stepping over the whole group
+        // would.
+        let mut depth_at_open = vec![0usize; tokens.len()];
+        for (i, token) in tokens.iter().enumerate() {
+            enclosing_brace.push(braces.last().copied());
+            if token.kind != TokenKind::Punctuation {
+                continue;
+            }
+            match token.text.as_str() {
+                "{" => braces.push(i),
+                "(" | "[" => depth_at_open[i] = braces.len(),
+                "}" => {
+                    if let Some(open) = group_open(tokens, pairs, i) {
+                        while braces.last().is_some_and(|&top| top > open) {
+                            braces.pop();
+                        }
+                        if braces.last() == Some(&open) {
+                            braces.pop();
+                        }
+                    }
+                }
+                ")" | "]" => {
+                    if let Some(open) = group_open(tokens, pairs, i) {
+                        braces.truncate(depth_at_open[open]);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut record_start_by_end: HashMap<usize, usize> = HashMap::new();
+        let mut opened = vec![0i32; tokens.len() + 1];
+        for record in records {
+            record_start_by_end
+                .entry(record.token_end)
+                .and_modify(|start| *start = (*start).min(record.token_start))
+                .or_insert(record.token_start);
+            // Strictly inside: after the record's first token, before its end.
+            if record.token_start + 1 < record.token_end {
+                opened[record.token_start + 1] += 1;
+                opened[record.token_end] -= 1;
+            }
+        }
+        let mut open_records = 0i32;
+        let inside_record: Vec<bool> = opened[..tokens.len()]
+            .iter()
+            .map(|change| {
+                open_records += change;
+                open_records > 0
+            })
+            .collect();
+
+        Self {
+            enclosing_brace,
+            record_start_by_end,
+            inside_record,
+        }
+    }
+
+    /// Whether the token at `at` sits directly in the member scope of a record,
+    /// as opposed to inside a member function's body within it.
+    fn in_member_scope(&self, pairs: &DelimPairs, at: usize) -> bool {
+        let Some(open) = self.enclosing_brace.get(at).copied().flatten() else {
+            return false;
+        };
+        group_close(pairs, open).is_some_and(|close| {
+            self.record_start_by_end
+                .get(&(close + 1))
+                .is_some_and(|&start| start < open)
+        })
+    }
+}
+
 /// Try to recognise the `{` at `body_open` as a function body.
 fn function_unit(
     tokens: &[Token],
     pairs: &DelimPairs,
-    records: &[Unit],
+    scopes: &Scopes,
     dialect: &Dialect,
     body_open: usize,
 ) -> Option<Result<Unit, SourceSpan>> {
@@ -157,12 +262,12 @@ fn function_unit(
                         continue;
                     }
                 }
-                return resolve_signature(tokens, pairs, records, dialect, j, body_open);
+                return resolve_signature(tokens, pairs, scopes, dialect, j, body_open);
             }
             // A `}` here can only be the last constructor-initialiser entry
             // (`: a(x), b{y} {`); the resolver walks the entries.
             TokenKind::Punctuation if token.text == "}" => {
-                return resolve_signature(tokens, pairs, records, dialect, j, body_open);
+                return resolve_signature(tokens, pairs, scopes, dialect, j, body_open);
             }
             _ => return None,
         }
@@ -180,7 +285,7 @@ fn function_unit(
 fn resolve_signature(
     tokens: &[Token],
     pairs: &DelimPairs,
-    records: &[Unit],
+    scopes: &Scopes,
     dialect: &Dialect,
     close: usize,
     body_open: usize,
@@ -197,7 +302,7 @@ fn resolve_signature(
             return Some(make_function(
                 tokens,
                 pairs,
-                records,
+                scopes,
                 keyword,
                 keyword,
                 declarator::operator_name(tokens, keyword, open),
@@ -272,8 +377,7 @@ fn resolve_signature(
             {
                 return None;
             }
-            let in_member_scope = in_member_scope(tokens, pairs, records, name_i);
-            if !in_member_scope && !has_declaration_prefix(tokens, name_i) {
+            if !has_declaration_prefix(tokens, name_i) && !scopes.in_member_scope(pairs, name_i) {
                 return None;
             }
             let tilde = name_i
@@ -283,7 +387,7 @@ fn resolve_signature(
             return Some(make_function(
                 tokens,
                 pairs,
-                records,
+                scopes,
                 unit_start,
                 name_i,
                 if tilde {
@@ -298,35 +402,6 @@ fn resolve_signature(
         return None;
     }
     None
-}
-
-/// Whether the token at `at` sits directly in the member scope of a record,
-/// as opposed to inside a member function's body within it.
-fn in_member_scope(tokens: &[Token], pairs: &DelimPairs, records: &[Unit], at: usize) -> bool {
-    let mut k = at;
-    while let Some(prev) = k.checked_sub(1) {
-        k = prev;
-        let token = &tokens[k];
-        if token.kind != TokenKind::Punctuation {
-            continue;
-        }
-        match token.text.as_str() {
-            ")" | "}" | "]" => {
-                if let Some(open) = group_open(tokens, pairs, k) {
-                    k = open;
-                }
-            }
-            "{" => {
-                return group_close(pairs, k).is_some_and(|close| {
-                    records
-                        .iter()
-                        .any(|record| record.token_start < k && record.token_end == close + 1)
-                });
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Whether `token` is a keyword that starts or continues a statement, so that
@@ -356,7 +431,7 @@ fn has_declaration_prefix(tokens: &[Token], name_i: usize) -> bool {
 fn make_function(
     tokens: &[Token],
     pairs: &DelimPairs,
-    records: &[Unit],
+    scopes: &Scopes,
     unit_start: usize,
     name_i: usize,
     name: String,
@@ -368,10 +443,7 @@ fn make_function(
         // boundary, where scan summaries already count recovery events.
         span_of(tokens, body_open, body_open)
     })?;
-    let inside_record = records
-        .iter()
-        .any(|r| r.token_start < name_i && name_i < r.token_end);
-    let kind = if inside_record {
+    let kind = if scopes.inside_record[name_i] {
         UnitKind::Method
     } else {
         UnitKind::Function
@@ -426,7 +498,7 @@ fn lambda_unit(tokens: &[Token], pairs: &DelimPairs, i: usize) -> Option<Unit> {
             TokenKind::Punctuation if token.text == "{" => {
                 let close = group_close(pairs, k)?;
                 return Some(Unit {
-                    kind: UnitKind::Closure,
+                    kind: Shape::Closure.unit_kind()?,
                     name: None,
                     token_start: i,
                     token_end: close + 1,
@@ -538,6 +610,31 @@ mod tests {
     }
 
     #[test]
+    fn enum_definitions_are_records_but_uses_are_not() {
+        let units = units_of("enum color { RED, GREEN };");
+        assert_eq!(units.len(), 1, "{units:#?}");
+        assert_eq!(units[0].kind, UnitKind::Record);
+        assert_eq!(units[0].name.as_deref(), Some("color"));
+
+        let units = units_of("typedef enum { A, B } letters;");
+        assert_eq!(units.len(), 1, "{units:#?}");
+        assert_eq!(units[0].kind, UnitKind::Record);
+        assert_eq!(units[0].name, None);
+
+        // A declaration or a return type names the enumeration, defining nothing.
+        for source in [
+            "enum color paint;",
+            "enum color paint = RED;",
+            "enum color pick(void);",
+        ] {
+            assert!(units_of(source).is_empty(), "{source}");
+        }
+        let units = units_of("enum color pick(void) { return RED; }");
+        assert_eq!(units.len(), 1, "{units:#?}");
+        assert_eq!(units[0].kind, UnitKind::Function);
+    }
+
+    #[test]
     fn an_attribute_specifier_between_the_keyword_and_the_body_keeps_the_record() {
         for source in [
             "struct __attribute__((packed)) S { int a; int b; };",
@@ -623,5 +720,46 @@ mod tests {
         assert!(units.is_empty(), "units: {units:?}");
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].kind, DiagnosticKind::UnmatchedDelimiter);
+    }
+
+    /// The bound separates a detection costing the file's length from one
+    /// costing its square, not a quick machine from a loaded one.
+    const LINEAR_DETECT_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    fn untrusted_file_bytes() -> usize {
+        usize::try_from(codehelion_core::execution::Limits::untrusted().max_file_bytes)
+            .expect("file limit fits in usize")
+    }
+
+    #[test]
+    fn many_top_level_functions_are_detected_in_linear_time() {
+        let source = "int f(){}\n".repeat(untrusted_file_bytes() / 10);
+        let tokens = lex(&source, &dialect::C).0;
+
+        let started = std::time::Instant::now();
+        let (units, diagnostics) = detect(&tokens, &dialect::C);
+        let elapsed = started.elapsed();
+
+        assert!(diagnostics.is_empty(), "diagnostics: {diagnostics:?}");
+        assert_eq!(units.len(), untrusted_file_bytes() / 10);
+        assert!(units.iter().all(|unit| unit.kind == UnitKind::Function));
+        assert!(elapsed < LINEAR_DETECT_BOUND, "detection took {elapsed:?}");
+    }
+
+    #[test]
+    fn many_records_with_methods_are_detected_in_linear_time() {
+        let count = untrusted_file_bytes() / 40;
+        let source = "struct S { void m() { if (1) { g(); } } };\n".repeat(count);
+        let tokens = lex(&source, &dialect::C).0;
+
+        let started = std::time::Instant::now();
+        let (units, _) = detect(&tokens, &dialect::C);
+        let elapsed = started.elapsed();
+
+        let kind_count = |kind| units.iter().filter(|unit| unit.kind == kind).count();
+        assert_eq!(kind_count(UnitKind::Record), count);
+        assert_eq!(kind_count(UnitKind::Method), count);
+        assert_eq!(kind_count(UnitKind::Function), 0);
+        assert!(elapsed < LINEAR_DETECT_BOUND, "detection took {elapsed:?}");
     }
 }

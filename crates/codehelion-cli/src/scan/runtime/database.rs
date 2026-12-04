@@ -47,7 +47,10 @@ pub(crate) enum DatabaseUse {
 ///
 /// Returns an actionable error when a repository-controlled configuration
 /// names an absolute, traversing, or symlink-escaping database path, on the
-/// configured path or on any file that stands in for it.
+/// configured path or on any file that stands in for it, and when a link in
+/// the tree leads the default placement outside it. Under `--untrusted`, a
+/// database the tree already holds is refused when its rows name rows it
+/// does not contain.
 pub(crate) fn database_path_for(
     intent: DatabaseUse,
     root: &Path,
@@ -55,9 +58,15 @@ pub(crate) fn database_path_for(
     config: &ResolvedConfig,
     untrusted: bool,
 ) -> Result<PathBuf> {
-    Ok(database_location(root, flag, config, untrusted)?
+    let path = database_location(root, flag, config, untrusted)?
         .select(intent)?
-        .announced())
+        .announced();
+    // Whatever the tree already recorded there is the tree's, not this run's.
+    if untrusted && flag.is_none() && intent == DatabaseUse::Recording {
+        codehelion_store::Store::distrust_existing_history(&path)
+            .with_context(|| format!("opening audit database {}", path.display()))?;
+    }
+    Ok(path)
 }
 
 /// Where the configured audit database is, and the boundary every file that
@@ -83,7 +92,9 @@ pub(crate) fn database_path_for(
 /// # Errors
 ///
 /// Returns an actionable error when a repository-controlled configuration
-/// names an absolute, traversing, or symlink-escaping database path.
+/// names an absolute, traversing, or symlink-escaping database path, or when
+/// a link in the tree leads a relative placement outside the directory it was
+/// placed under.
 pub(crate) fn database_location(
     root: &Path,
     flag: Option<&Path>,
@@ -95,6 +106,7 @@ pub(crate) fn database_location(
             configured: spelled_natively(path),
             named: true,
             confinement: None,
+            placement: None,
         });
     }
     let confine = |written: FromScannedTree<&Path>, authority: &'static str| {
@@ -112,17 +124,27 @@ pub(crate) fn database_location(
             configured,
             named: false,
             confinement: Some(confinement),
+            placement: None,
         })
     };
     match (configured_paths(config).database, untrusted) {
-        (Authority::Operator(configured), false) => Ok(DatabaseLocation {
-            configured: spelled_natively(&configured_database_path(
-                &repository_root(root),
-                &configured,
-            )),
-            named: false,
-            confinement: None,
-        }),
+        (Authority::Operator(configured), false) => {
+            let repository = repository_root(root);
+            let written = *configured.get();
+            let placement = held_below(written).then(|| Placement {
+                directory: repository.as_default_placement().to_path_buf(),
+                written: written.to_path_buf(),
+            });
+            if let Some(placement) = &placement {
+                placement.checked(written)?;
+            }
+            Ok(DatabaseLocation {
+                configured: spelled_natively(&configured_database_path(&repository, &configured)),
+                named: false,
+                confinement: None,
+                placement,
+            })
+        }
         (configured, true) => confine(configured.distrusted(), "--untrusted"),
         (Authority::Tree(configured), false) => confine(
             configured,
@@ -143,6 +165,43 @@ pub(crate) struct DatabaseLocation {
     named: bool,
     /// The boundary a tree-supplied or `--untrusted` path is held to.
     confinement: Option<Confinement>,
+    /// The directory a relative operator path was placed under, whose links
+    /// the tree may have planted.
+    placement: Option<Placement>,
+}
+
+/// Who answers for a link found under the directory a database was placed in.
+const PLACEMENT_AUTHORITY: &str = "the repository holding the scan";
+
+/// A relative database path placed under a directory found in the tree.
+///
+/// The operator chose the path, but every directory and file along it below
+/// the placement is the tree's, so a link there that leads outside is refused
+/// as it would be for a path the tree chose.
+struct Placement {
+    directory: PathBuf,
+    written: PathBuf,
+}
+
+impl Placement {
+    /// `written` placed under the directory, refused when an existing
+    /// component or sidecar of it leads outside.
+    fn checked(&self, written: &Path) -> Result<PathBuf> {
+        let candidate = self.directory.join(written);
+        ensure_existing_path_is_confined(&self.directory, written, PLACEMENT_AUTHORITY)?;
+        ensure_sidecars_are_not_links(&candidate, PLACEMENT_AUTHORITY)?;
+        Ok(candidate)
+    }
+}
+
+/// Whether `path` stays below whatever directory it is joined onto.
+fn held_below(path: &Path) -> bool {
+    path.components().all(|component| {
+        matches!(
+            component,
+            std::path::Component::CurDir | std::path::Component::Normal(_)
+        )
+    })
 }
 
 /// The boundary one configured database path is held to.
@@ -234,6 +293,14 @@ impl DatabaseLocation {
     /// The configured path's schema-versioned neighbour, held to the same
     /// boundary as the configured path itself.
     fn sibling(&self) -> Result<Option<PathBuf>> {
+        if let Some(placement) = &self.placement {
+            let Some(written) = schema_versioned_sibling(&placement.written) else {
+                return Ok(None);
+            };
+            return placement
+                .checked(&written)
+                .map(|path| Some(spelled_natively(&path)));
+        }
         let Some(confinement) = &self.confinement else {
             return Ok(schema_versioned_sibling(&self.configured));
         };
@@ -306,14 +373,15 @@ pub(crate) fn incompatible_database_replacement(path: &Path) -> Option<PathBuf> 
 pub(crate) fn incompatible_database_advice(path: &Path) -> Option<String> {
     let sibling = incompatible_database_replacement(path)?;
     let already_there = readable_here(&sibling);
+    let typed = crate::scan::run_info::quoted_for_a_shell(&sibling.display().to_string());
     let sibling = sibling.display();
     Some(if already_there {
         format!(
-            "an audit history this build can open is already at {sibling}: read it with --db {sibling}, or drop --db to let codehelion choose it"
+            "an audit history this build can open is already at {sibling}: read it with --db {typed}, or drop --db to let codehelion choose it"
         )
     } else {
         format!(
-            "record beside it with --db {sibling}, or drop --db to let codehelion choose a database it can open"
+            "record beside it with --db {typed}, or drop --db to let codehelion choose a database it can open"
         )
     })
 }
@@ -827,6 +895,93 @@ mod tests {
         assert!(
             !outside.path().join("planted.db").exists(),
             "nothing was created outside the tree"
+        );
+    }
+
+    /// What an outside directory holds, to show a refused resolution left it
+    /// as it was.
+    #[cfg(unix)]
+    fn entries(directory: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(directory)
+            .expect("list directory")
+            .map(|entry| entry.expect("directory entry").file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The default database is placed under the repository, whose links are
+    /// the tree's: a state directory, database or sidecar planted as a link
+    /// out of it is refused for every intent, before anything is created
+    /// where it leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_default_placement_linked_out_of_the_tree_is_refused() {
+        let defaults = ResolvedConfig {
+            config: Config::default(),
+            source: ConfigSource::Defaults,
+        };
+        for planted in [
+            ".codehelion",
+            ".codehelion/audit.db",
+            ".codehelion/audit.db.lock",
+            ".codehelion/audit.db-wal",
+        ] {
+            let outside = tempfile::tempdir().expect("create outside directory");
+            let tree = tempfile::tempdir().expect("create tree");
+            let root = codehelion_core::paths::canonical(tree.path()).expect("canonical tree root");
+            std::fs::create_dir(root.join(".git")).expect("create .git marker");
+            if planted == ".codehelion" {
+                std::os::unix::fs::symlink(outside.path(), root.join(planted))
+                    .expect("plant the state directory as a link");
+            } else {
+                std::fs::create_dir(root.join(".codehelion")).expect("create state directory");
+                let target = outside.path().join("target");
+                std::fs::write(&target, b"").expect("create link target");
+                std::os::unix::fs::symlink(&target, root.join(planted))
+                    .expect("plant a link out of the tree");
+            }
+            let before = entries(outside.path());
+
+            for intent in [
+                DatabaseUse::Recording,
+                DatabaseUse::Reading,
+                DatabaseUse::Literal,
+            ] {
+                let error = database_path_for(intent, &root, None, &defaults, false)
+                    .expect_err("a placement linked out of the tree is refused");
+                assert!(
+                    format!("{error:#}").contains("refusing database path"),
+                    "{planted} {intent:?}: {error:#}"
+                );
+            }
+            assert_eq!(
+                entries(outside.path()),
+                before,
+                "{planted}: wrote outside the tree"
+            );
+        }
+    }
+
+    /// A link that stays inside the repository is the operator's layout, not
+    /// an escape, and the default placement follows it.
+    #[cfg(unix)]
+    #[test]
+    fn a_default_placement_linked_within_the_tree_is_used() {
+        let tree = tempfile::tempdir().expect("create tree");
+        let root = codehelion_core::paths::canonical(tree.path()).expect("canonical tree root");
+        std::fs::create_dir(root.join(".git")).expect("create .git marker");
+        std::fs::create_dir(root.join("state")).expect("create state directory");
+        std::os::unix::fs::symlink(root.join("state"), root.join(".codehelion"))
+            .expect("link the state directory within the tree");
+        let defaults = ResolvedConfig {
+            config: Config::default(),
+            source: ConfigSource::Defaults,
+        };
+        assert_eq!(
+            database_path_for(DatabaseUse::Recording, &root, None, &defaults, false)
+                .expect("a link within the tree is followed"),
+            root.join(".codehelion/audit.db")
         );
     }
 

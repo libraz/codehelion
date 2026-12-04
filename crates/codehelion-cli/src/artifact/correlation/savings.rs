@@ -1,9 +1,7 @@
 //! Versioned refactoring-savings models and per-clone-group estimates.
 
-use codehelion_core::stable_id::CloneGroupFingerprint;
-
 use super::CorrelationRows;
-use super::attribution::{attributed_groups, group_mappings, mapping_grade, weaker_of};
+use super::attribution::{attributed_groups, mapping_grade, weaker_of};
 use super::ratio::{hex_build_variant, hex_fingerprint};
 use crate::artifact::{
     ARTIFACT_ANALYSIS_CLONE_GROUP_SAVINGS_SCHEMA_VERSION, ArtifactAnalysisCloneGroupSavings,
@@ -265,24 +263,9 @@ pub(in crate::artifact) fn clone_group_savings(
             let duplicated_bytes = attribution
                 .duplicated_bytes
                 .or(attribution.estimated_duplicated_bytes)?;
-            let group_fingerprint = CloneGroupFingerprint::from_bytes(hex_fingerprint(
-                &attribution.clone_group_fingerprint,
-            )?);
-            let source_variant = hex_build_variant(&attribution.source_build_variant_fingerprint)?;
-            let members = rows
-                .clone_fragments
+            let artifact_variants = attribution
+                .contributing
                 .iter()
-                .filter(|fragment| {
-                    fragment.clone_group_fingerprint == group_fingerprint
-                        && fragment.build_variant_fingerprint == source_variant
-                        && !fragment.is_canonical
-                })
-                .map(|fragment| *fragment.finding_id.as_bytes())
-                .collect::<BTreeSet<_>>();
-            let contributing = group_mappings(rows, source_variant, &members)
-                .filter(|mapping| mapping.attributed_bytes.is_some());
-            let artifact_variants = contributing
-                .clone()
                 .map(|mapping| mapping.build_variant_fingerprint)
                 .collect::<BTreeSet<_>>();
             let mut artifact_variants = artifact_variants.into_iter();
@@ -290,10 +273,14 @@ pub(in crate::artifact) fn clone_group_savings(
             if artifact_variants.next().is_some() {
                 return None;
             }
-            let mapping_confidence = weakest_mapping_confidence(contributing)?;
-            let estimated_refactor_savings_bytes = EstimatedRefactorSavingsBytes(
-                estimate_refactor_savings_bytes(duplicated_bytes, members.len(), &model),
-            );
+            let mapping_confidence =
+                weakest_mapping_confidence(attribution.contributing.iter().copied())?;
+            let estimated_refactor_savings_bytes =
+                EstimatedRefactorSavingsBytes(estimate_refactor_savings_bytes(
+                    duplicated_bytes,
+                    attribution.noncanonical_members,
+                    &model,
+                ));
             let mut assumptions = model.assumptions.clone();
             if basis.is_estimated() {
                 assumptions.push(RefactorSavingsAssumption::AttributionIsLineProportional);

@@ -7,7 +7,9 @@ use super::model::{
 use super::pairs::unrepresented_pairs;
 use super::regions::Dropped;
 use super::regions::{Confirmed, covers_run, drop_subsumed, fold_by_content, merge_adjacent};
-use super::reporting::{PairEvidence, group_detail, group_fingerprint, verifier_calls};
+use super::reporting::{
+    PairEvidence, group_detail, group_fingerprint, merge_equal_identities, verifier_calls,
+};
 use super::reporting::{dominant_boilerplate, is_allocation_api, set_jaccard};
 use super::units::{flatten_units, view};
 use crate::boilerplate::Boilerplate;
@@ -32,6 +34,7 @@ mod model;
 mod pairs;
 mod regions;
 mod reporting;
+mod statements;
 mod units;
 
 fn unit_at(file: usize, start: usize, end: usize) -> Unit {

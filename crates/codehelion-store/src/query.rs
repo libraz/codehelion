@@ -463,7 +463,7 @@ pub struct StoredSemanticNodeMapping {
 pub struct StoredSimilarity {
     /// The composite-weight recipe version.
     pub weight_version: String,
-    /// Verbatim leading-token agreement.
+    /// Verbatim token agreement over the whole span of aligned statements.
     pub lexical: f64,
     /// Rename-invariant structural agreement.
     pub structural: f64,

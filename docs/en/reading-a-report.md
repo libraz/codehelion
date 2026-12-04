@@ -56,8 +56,10 @@ The `since` line names only what moved. Two identical evaluations produce no
 same settings digest carried the same seam: a seam written into the ledger since
 then has no earlier generation, and subtracting against nothing would report the
 ledger's growth as movement in the code. The findings delta is also left out when
-the two generations' scans differ in mode or build variants, because it would
-report the change of scan as movement.
+either generation's scan is no longer known, or the two scans differ in mode,
+build variant or `min-clone-tokens`, because it would report the change of scan
+as movement. A delta also needs the same first commit as well as the same
+settings digest.
 A seam whose members changed in between counts as a different seam and gets no
 delta either, for the same reason as a new one.
 
@@ -169,15 +171,18 @@ value to compare, and the report says how many entries that left out.
 
 `codehelion report` renders a recorded run again from what was stored. The
 suppressions are shown as that run applied them, not as the policy stands now.
-The baseline status of the originating scan is not replayed: a replay does not
-hide or mark groups against a baseline, and says so in a note.
+The baseline status of the originating scan is not replayed: a replay keeps the
+groups the baseline hid hidden, as the run recorded them, but does not
+reproduce the baseline status or mark groups as new or expanded, and says so in
+a note.
 
 ## How much is printed
 
 Left alone, a text report lists 10 groups with 5 occurrences under each and says
 how many it left out. `--limit <n>` changes the group count alone; `--limit 0`
 lifts both. `--quiet` prints the groups without the heading, the seam block, the
-summary or the notes.
+summary or the run notes. The note naming a database written by another schema
+version is operational, so it is kept on stderr under `--quiet`.
 
 `--show-suppressed`, `--show-siblings` and `--show-near-misses` expand the text
 listing. They change text visibility only: JSON and SARIF retain those data

@@ -666,6 +666,8 @@ fn untrusted_containment_reaches_every_rendering() {
     assert_eq!(containment[column::MAX_INPUT_BYTES], "1024");
     assert_eq!(containment[column::WORKER_TIMEOUT_SECONDS], "10");
     assert_eq!(containment[column::WORKER_MEMORY_LIMIT_BYTES], "4096");
+    assert_eq!(containment[column::MAX_DEBUG_DERIVED_ITEMS], "1024");
+    assert!(rendered_text(&report, false).contains("debug-derived structures 1024"));
 
     let mut comparison = ArtifactComparisonReport::new(
         FilePath::new("before.wasm"),
@@ -682,7 +684,7 @@ fn untrusted_containment_reaches_every_rendering() {
         max_debug_derived_items: 1_024,
     });
     assert!(rendered_compare_text(&comparison).contains(
-        "untrusted containment: input 2048 bytes, worker timeout 20s, worker memory 8192 bytes"
+        "untrusted containment: input 2048 bytes, worker timeout 20s, worker memory 8192 bytes, debug-derived structures 1024"
     ));
     let json = serde_json::to_value(&comparison).unwrap();
     assert_eq!(json["containment"]["worker_memory_limit_bytes"], 8192);
@@ -691,6 +693,7 @@ fn untrusted_containment_reaches_every_rendering() {
         .find(|record| record[compare_column::RECORD_TYPE] == "containment")
         .expect("one containment record");
     assert_eq!(containment[compare_column::MAX_INPUT_BYTES], "2048");
+    assert_eq!(containment[compare_column::MAX_DEBUG_DERIVED_ITEMS], "1024");
     assert_eq!(containment[compare_column::WORKER_TIMEOUT_SECONDS], "20");
     assert_eq!(
         containment[compare_column::WORKER_MEMORY_LIMIT_BYTES],

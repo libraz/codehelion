@@ -35,7 +35,7 @@ use crate::semantic::{SOG_SCHEMA_VERSION, SemanticOperationGraph};
 
 /// Version of the identifier-hashing recipe. Bump on any change to the hash
 /// inputs, their encoding or their order.
-pub const FP_SCHEMA_VERSION: &str = "fp-schema-v1";
+pub const FP_SCHEMA_VERSION: &str = "fp-schema-v2";
 
 /// The hash algorithm behind every identifier, recorded so a future
 /// algorithm change is an explicit versioned event rather than a silent one.
@@ -488,6 +488,12 @@ pub fn semantic_occurrence_fingerprint(
 /// independent of member order and of how many occurrences share identical
 /// content: adding another copy of known content leaves the group fingerprint
 /// unchanged, while genuinely new member content changes it.
+///
+/// This is the one constructor for Fast, Structural region and Structural unit
+/// groups alike. A Structural group of similar but unequal members is named by
+/// its final member set alone, never by which member is its medoid: the medoid
+/// is chosen over a whole component, so an edit outside the group could
+/// otherwise move the id of a group whose content did not change.
 #[must_use]
 pub fn clone_group_fingerprint(
     variant: &BuildVariant,
@@ -540,40 +546,6 @@ pub fn semantic_clone_group_fingerprint(
     hasher.write_str(SOG_SCHEMA_VERSION);
     hasher.write_str(rule_id);
     hasher.write_u32(rule_version);
-    CloneGroupFingerprint(hasher.finish_member_set(members))
-}
-
-/// Fingerprint a Structural (Type-3) clone group, anchored on its canonical
-/// instance.
-///
-/// A Type-3 group's members are similar but not identical, so — unlike a
-/// Type-1/2 group, whose members share one content fingerprint — there is no
-/// single content to hash. The group is instead identified by its canonical
-/// instance (the medoid, see [`crate::grouping`]) *and* the order-independent,
-/// deduplicated set of its members' own content fingerprints. Anchoring on the
-/// medoid keeps the identity tied to a concrete instance; folding in the whole
-/// member set means adding genuinely new member content changes the
-/// fingerprint, while reordering members or repeating identical content does
-/// not.
-///
-/// The `canonical` fingerprint should also appear in `members`; it is hashed a
-/// second time, in a distinct anchor position, so two groups with the same
-/// member set but different medoids hash apart.
-#[must_use]
-pub fn structural_clone_group_fingerprint(
-    variant: &BuildVariant,
-    class: CloneClass,
-    canonical: &FragmentFingerprint,
-    members: &[FragmentFingerprint],
-) -> CloneGroupFingerprint {
-    let mut hasher = IdHasher::new("group-structural");
-    hasher.write_str(FP_SCHEMA_VERSION);
-    hasher.write_str(HASH_ALGORITHM);
-    hasher.write_str(variant.mode.name());
-    hasher.write_str(&variant.canonical());
-    hasher.write_str(class.name());
-    // Anchor on the canonical instance, then the order-independent member set.
-    hasher.write_bytes(&canonical.0);
     CloneGroupFingerprint(hasher.finish_member_set(members))
 }
 
@@ -876,7 +848,9 @@ pub fn cross_language_member_id(
 /// [`CloneGroup::members`](crate::engine::CloneGroup::members).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberIds {
-    /// Content fingerprint of the matched slice.
+    /// Raw content fingerprint of the matched slice, whatever the group's
+    /// class, so a member's stored content measures retained code rather than
+    /// how its group was classified.
     pub content: FragmentFingerprint,
     /// This occurrence's finding identifier.
     pub finding: FindingId,
@@ -893,14 +867,11 @@ pub struct GroupIds {
 
 /// Compute stable identifiers for every group of an engine report.
 ///
-/// `contexts` runs parallel to `files`. Type-1 groups hash their members
-/// raw; Type-2 groups hash them under scope-local normalization with
-/// `literals` (the strategy the detection ran with), so the fingerprint
-/// captures exactly the identity that made the members a group. The engine
-/// this reads reports no gapped clones, so only those two classes occur;
-/// gapped groups are identified by
-/// [`structural_clone_group_fingerprint`] instead, which anchors on a
-/// canonical instance rather than on one shared content.
+/// `contexts` runs parallel to `files`. The group fingerprint hashes Type-1
+/// members raw and Type-2 members under scope-local normalization with
+/// `literals` (the strategy the detection ran with), so it captures exactly
+/// the identity that made the members a group. Each member's own
+/// [`MemberIds::content`] is raw in every class.
 ///
 /// Occurrences are scoped before they are ranked (see [`OccurrenceScope`]), so
 /// an occurrence outside every unit is discriminated by the content of its own
@@ -924,16 +895,23 @@ pub fn report_ids(
                 ContentNorm::Normalized(literals)
             }
         };
-        let member_fps: Vec<FragmentFingerprint> = group
-            .members
-            .iter()
-            .map(|member| {
-                let file = &files[member.file];
-                let tokens = tokens_in_range(file.tokens, member.token_start, member.token_end);
-                fragment_fingerprint(variant, &contexts[member.file], "member", tokens, norm)
-            })
-            .collect();
-        let fingerprint = clone_group_fingerprint(variant, group.clone_type, &member_fps);
+        let member_fps_in = |norm: ContentNorm| -> Vec<FragmentFingerprint> {
+            group
+                .members
+                .iter()
+                .map(|member| {
+                    let file = &files[member.file];
+                    let tokens = tokens_in_range(file.tokens, member.token_start, member.token_end);
+                    fragment_fingerprint(variant, &contexts[member.file], "member", tokens, norm)
+                })
+                .collect()
+        };
+        let raw_fps = member_fps_in(ContentNorm::Raw);
+        let fingerprint = if norm == ContentNorm::Raw {
+            clone_group_fingerprint(variant, group.clone_type, &raw_fps)
+        } else {
+            clone_group_fingerprint(variant, group.clone_type, &member_fps_in(norm))
+        };
 
         let hosts: Vec<Option<UnitFingerprint>> = group
             .members
@@ -969,7 +947,7 @@ pub fn report_ids(
         // never source positions and never a scan-wide running count.
         let discriminators: Vec<OccurrenceDiscriminator> =
             scopes.iter().map(OccurrenceScope::discriminator).collect();
-        let members = member_fps
+        let members = raw_fps
             .iter()
             .zip(&scopes)
             .zip(occurrence_ranks(&discriminators))

@@ -163,7 +163,7 @@ fn resolved_symbols(artifact: &ArtifactIr, fingerprints: &BTreeSet<[u8; 16]>) ->
 /// reaching an estimate whose published model does not mention one; the symbols
 /// a group sits in travel alongside as [`Self::containing`] and are resolved to
 /// bytes only where they are reported as containment.
-pub(super) struct AttributedGroup {
+pub(super) struct AttributedGroup<'rows> {
     pub(super) clone_group_fingerprint: String,
     pub(super) source_build_variant_fingerprint: String,
     pub(super) members: usize,
@@ -172,9 +172,15 @@ pub(super) struct AttributedGroup {
     pub(super) estimated_duplicated_bytes: Option<u64>,
     pub(super) containing: BTreeSet<[u8; 16]>,
     pub(super) clone_confidence: f64,
+    /// Noncanonical members of the group, the copies an estimate counts as
+    /// replaced.
+    pub(super) noncanonical_members: usize,
+    /// The mappings that charged bytes to those members.
+    pub(super) contributing: Vec<&'rows ArtifactAnalysisMapping>,
 }
 
-pub(super) fn attributed_groups(rows: &CorrelationRows) -> Vec<AttributedGroup> {
+pub(super) fn attributed_groups(rows: &CorrelationRows) -> Vec<AttributedGroup<'_>> {
+    let mappings = FragmentMappings::new(rows);
     let mut groups: BTreeMap<_, Vec<&SourceFragmentIdentity>> = BTreeMap::new();
     for fragment in &rows.clone_fragments {
         groups
@@ -203,11 +209,13 @@ pub(super) fn attributed_groups(rows: &CorrelationRows) -> Vec<AttributedGroup> 
             // which only line frames establish. A symbol enters this set once
             // however many members it holds.
             let mut containing: BTreeSet<[u8; 16]> = BTreeSet::new();
-            for mapping in group_mappings(rows, source_variant, &noncanonical) {
+            let mut contributing = Vec::new();
+            for mapping in mappings.of_group(source_variant, &noncanonical) {
                 if places_one_source_unit(mapping) {
                     containing.insert(mapping.artifact_symbol_fingerprint);
                 }
                 if let Some(bytes) = mapping.attributed_bytes {
+                    contributing.push(mapping);
                     let member = bytes_by_member
                         .entry(mapping.source_instance_fingerprint)
                         .or_default();
@@ -240,6 +248,8 @@ pub(super) fn attributed_groups(rows: &CorrelationRows) -> Vec<AttributedGroup> 
                 clone_confidence: members
                     .first()
                     .map_or(0.0, |member| member.clone_confidence),
+                noncanonical_members: noncanonical.len(),
+                contributing,
             }
         })
         .collect()
@@ -393,17 +403,45 @@ pub(super) const fn weaker_of(
     }
 }
 
-/// Mappings whose attributed bytes belong to one group under one source variant.
-pub(super) fn group_mappings<'rows>(
-    rows: &'rows CorrelationRows,
-    source_variant: BuildVariantFingerprint,
-    noncanonical: &'rows BTreeSet<[u8; 16]>,
-) -> impl Iterator<Item = &'rows ArtifactAnalysisMapping> + Clone {
-    rows.mappings.iter().filter(move |mapping| {
-        mapping.source_kind == ArtifactAnalysisSourceKind::Fragment
-            && mapping.source_build_variant_fingerprint == source_variant
-            && noncanonical.contains(&mapping.source_instance_fingerprint)
-    })
+/// Fragment-source mappings by the variant and member they place.
+///
+/// Built once per pass so each group reads the mappings of its own members
+/// instead of scanning every mapping of the run.
+struct FragmentMappings<'rows> {
+    by_member: BTreeMap<(BuildVariantFingerprint, [u8; 16]), Vec<&'rows ArtifactAnalysisMapping>>,
+}
+
+impl<'rows> FragmentMappings<'rows> {
+    fn new(rows: &'rows CorrelationRows) -> Self {
+        let mut by_member: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for mapping in &rows.mappings {
+            if mapping.source_kind == ArtifactAnalysisSourceKind::Fragment {
+                by_member
+                    .entry((
+                        mapping.source_build_variant_fingerprint,
+                        mapping.source_instance_fingerprint,
+                    ))
+                    .or_default()
+                    .push(mapping);
+            }
+        }
+        Self { by_member }
+    }
+
+    /// Mappings of `noncanonical` members of one group under one source variant.
+    fn of_group<'group>(
+        &'group self,
+        source_variant: BuildVariantFingerprint,
+        noncanonical: &'group BTreeSet<[u8; 16]>,
+    ) -> impl Iterator<Item = &'rows ArtifactAnalysisMapping> + 'group {
+        noncanonical.iter().flat_map(move |member| {
+            self.by_member
+                .get(&(source_variant, *member))
+                .into_iter()
+                .flatten()
+                .copied()
+        })
+    }
 }
 
 pub(in crate::artifact) fn observed_symbol_bytes_for(

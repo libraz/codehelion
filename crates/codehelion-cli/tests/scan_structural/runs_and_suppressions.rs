@@ -441,3 +441,178 @@ fn a_path_selector_matching_part_of_a_group_is_not_called_unused() {
     assert_eq!(unused.len(), 1);
     assert_eq!(unused[0]["pattern"], "third_party/**");
 }
+
+/// A tree holding two unrelated C functions.
+fn c_pair_fixture(left: &str, right: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/left.c"), left).unwrap();
+    std::fs::write(root.join("src/right.c"), right).unwrap();
+    dir
+}
+
+/// Every fragment group's members, as `(file, start line, end line)`.
+fn fragment_members(value: &serde_json::Value) -> Vec<Vec<(String, u64, u64)>> {
+    value["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|group| group["scope"] == "fragment")
+        .map(|group| {
+            group["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|member| {
+                    (
+                        member["file"].as_str().unwrap().to_string(),
+                        member["start_line"].as_u64().unwrap(),
+                        member["end_line"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A C function whose overflow branch opens with four declarations.
+const OVERFLOW_LEFT_C: &str =
+    "int finish_block(const char* ip, const char* anchor, char* oend, char* op, int limit) {
+    int written = 0;
+    while (written < limit) {
+        written += emit_byte(op, written);
+        op++;
+    }
+    if (limit == 3) {
+        size_t const ll = (size_t)(ip - anchor);
+        size_t const ll_addbytes = (ll + 240) / 255;
+        size_t const ll_totalCost = 1 + ll_addbytes + ll;
+        char* const maxLitPos = oend - 3;
+        DEBUGLOG(6, \"overflowing: %u literals, %u left\", (unsigned)ll, (unsigned)(oend - op));
+        if (op + ll_totalCost <= maxLitPos) {
+            written = 1;
+        }
+    }
+    return written;
+}
+";
+
+/// The same four declarations, followed by a log call that starts alike and
+/// logs something else.
+const OVERFLOW_RIGHT_C: &str = "static long drain_queue(struct queue* q, const char* ip, const char* anchor, char* oend, char* op) {
+    long drained = q->head;
+    switch (q->state) {
+    case 1:
+        drained = q->tail - q->head;
+        break;
+    default:
+        return -1;
+    }
+    if (q->mode == 3) {
+        size_t const ll = (size_t)(ip - anchor);
+        size_t const ll_addbytes = (ll + 240) / 255;
+        size_t const ll_totalCost = 1 + ll_addbytes + ll;
+        char* const maxLitPos = oend - 3;
+        DEBUGLOG(6, \"short by %i bytes\", (int)(oend - 1 - q->saved));
+        op = q->saved;
+        if (op + ll_totalCost <= maxLitPos) {
+            drained = 0;
+        }
+    }
+    return drained;
+}
+";
+
+#[test]
+fn a_run_grown_onto_a_statement_that_only_starts_alike_keeps_the_part_that_holds() {
+    // The window summaries agree one statement past the copy, so the candidate
+    // run is five statements and its content disagrees; the four that hold are
+    // still reported.
+    let dir = c_pair_fixture(OVERFLOW_LEFT_C, OVERFLOW_RIGHT_C);
+    let value = scan_json(dir.path());
+    assert_eq!(
+        fragment_members(&value),
+        vec![vec![
+            ("src/left.c".to_string(), 8, 11),
+            ("src/right.c".to_string(), 11, 14),
+        ]]
+    );
+}
+
+/// A C function probing a table inside a block of its own.
+const PROBE_LONG_C: &str =
+    "int search_long(const char* ip, unsigned idx, unsigned dictIdx, const char* dictStart) {
+    int found = 0;
+    while (ip < limit) {
+        ip += step(ip);
+        found = found + 1;
+    }
+    {   unsigned const h8 = hash8(ip);
+        unsigned const pos8 = table8[h8];
+        assert(h8 < TABLE_SIZE);
+        add_position(table8, h8, idx);
+        if (pos8 >= dictIdx) {
+            const char* const matchPtr = dictStart + (pos8 - dictIdx);
+            const size_t safeLen = MIN(prefixIdx - pos8, (size_t)(matchlimit - ip));
+            matchLength = count_match(ip, matchPtr, ip + safeLen);
+            if (matchLength >= MINMATCH) {
+                found = 8;
+            }
+        }
+    }
+    return found;
+}
+";
+
+/// The enclosing block starts alike but computes its position differently;
+/// the block nested in it is a renamed copy.
+const PROBE_SHORT_C: &str =
+    "static long search_short(struct ctx* c, const char* ip, unsigned idx, unsigned dictIdx) {
+    long best = c->best;
+    switch (c->level) {
+    case 2:
+        best = c->limit - c->best;
+        break;
+    default:
+        return -1;
+    }
+    {   unsigned const h4 = hash4(ip);
+        unsigned const pos4 = table4[h4 ^ c->salt] + c->bias;
+        assert(h4 < TABLE_SIZE);
+        add_position(table4, h4, idx);
+        if (pos4 >= dictIdx) {
+            const char* const matchPtr = dictStart + (pos4 - dictIdx);
+            const size_t safeLen = MIN(prefixIdx - pos4, (size_t)(matchlimit - ip));
+            matchLength = count_match(ip, matchPtr, ip + safeLen);
+            if (matchLength >= MINMATCH) {
+                best = 4;
+            }
+        }
+    }
+    return best;
+}
+";
+
+#[test]
+fn a_nested_run_survives_an_enclosing_candidate_that_does_not_hold() {
+    // The enclosing five-statement candidate contains the nested run on both
+    // sides and fails confirmation; the nested run is reported on its own.
+    let dir = c_pair_fixture(PROBE_LONG_C, PROBE_SHORT_C);
+    let value = scan_json(dir.path());
+    assert_eq!(
+        fragment_members(&value),
+        vec![vec![
+            ("src/left.c".to_string(), 12, 17),
+            ("src/right.c".to_string(), 15, 20),
+        ]]
+    );
+    let run = value["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["scope"] == "fragment")
+        .unwrap();
+    assert_eq!(run["clone_type"], "type-2");
+}

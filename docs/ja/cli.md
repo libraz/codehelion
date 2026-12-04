@@ -39,11 +39,11 @@ codehelion guard --paths src/a.rs   # 編集前に、そのパスが属する se
 
 - `--config <file>` と `--db <path>` は設定ファイルとローカルデータベースを選びます。
 - `--jobs <n>` は frontend の read/lex worker 数を指定します（host parallelism の 4 倍まで）。clone grouping と report rendering は serial です。省略した場合の worker 数はホストの並列度から自動で決まります。
-- `--no-ignore` は無視対象のファイルも読みます。`--follow-links` はシンボリックリンクを辿ります（既定では辿らず、種別ごとに数えて報告します）。`--compile-commands <path>` は自動選択の代わりに読む compilation database を指定します。
+- `--no-ignore` は無視対象のファイルも読みます。`--follow-links` はシンボリックリンクを辿ります（既定では辿らず、種別ごとに数えて報告します）。`--compile-commands <path>` は自動選択の代わりに読む compilation database を指定します。`--mode semantic` にだけ効き、ほかのモードでは拒否されます。
 - `--baseline <file>` は判断済みの finding と比較し、`--baseline-mode` が凍結済みグループを隠すか印を付けるかを決めます。`--show-suppressed`、`--show-siblings`、`--show-near-misses` は text 出力を展開します。JSON と SARIF には常にこれらのデータが含まれます。`--siblings-by-signature` は Structural / Semantic モードでシグネチャによる sibling 生成を有効にします。既定では無効で、`--show-siblings` は text 表示だけを変えます。
 - `-v` / `-vv` は各グループについて書く量を、`--limit <n>` は列挙するグループ数を決めます。`--quiet` はグループだけを出力します。省略した場合、text レポートはグループ 10 件と各グループの出現箇所 5 件までを列挙し、いくつ省いたかを述べます。`--limit <n>` が変えるのはグループ数だけで、両方の上限を外すのは `--limit 0` です。`--color <auto|always|never>` は端末判定を上書きし、`NO_COLOR` にも従います。
 - `--decoration <auto|unicode|ascii|none>` は一覧を描くグリフを選びます。色とは違って出力先には従いません。ファイルに書き出したレポートも端末と同じツリーを保ちます。エスケープシーケンスと違い、罫線素片はファイルの中でも読めるからです。`auto` は Windows を除いて罫線素片を使います。Windows のコンソールはアクティブなコードページ次第で描画が変わるためです。
-- `--sort <axis>` はレポートを並べ替えます。JSON の `groups` と SARIF の `results` も対象で、抑制ポリシーで順位を下げられたグループは最後に来ます。`--min-identifier-jaccard <value>` は text 一覧の絞り込みです。[レポートの読み方](reading-a-report.md#並べ替え)を参照してください。
+- `--sort <axis>` はレポートを並べ替えます。JSON の `groups` と SARIF の `results` も対象で、抑制ポリシーで順位を下げられたグループは最後に来ます。`--min-identifier-jaccard <value>` は text 一覧の絞り込みで、`--format json` や `--format sarif` とは併用できず拒否されます。[レポートの読み方](reading-a-report.md#並べ替え)を参照してください。
 - `--include-vendored` は vendored ツリーの中の重複も報告し、`--include-trivial` は Structural / Semantic モードで predicate family を計測済みの priority に戻します。
 - `--no-reuse` は、同一内容の完了済み実行がローカルにあっても解析し直します。
 - `--fail-on-findings` は visible finding が残ると exit code 3 を返します。
@@ -62,7 +62,7 @@ codehelion guard --paths src/a.rs   # 編集前に、そのパスが属する se
 
 ## `explain`
 
-ローカルデータベースから、グループ 1 つまたは出現箇所 1 つを、安定 ID か一意に定まる prefix で表示します。`--format json` はデータとして出力します。
+ローカルデータベースから、グループ 1 つまたは出現箇所 1 つを、安定 ID か、一意に定まる 8 桁以上（16 進）の prefix で表示します。8 桁に満たない prefix は拒否されます。`--format json` はデータとして出力します。
 
 ## `baseline`
 
@@ -115,7 +115,7 @@ codehelion artifact calibration --baseline earlier.json  # 以前の集計と並
 
 ## `guard`
 
-変更 1 つを台帳に照らします。既定では作業ツリーと `HEAD` の差分を読み、`--since <rev>` を付けるとその revision から `HEAD` までの差分を読みます。`--paths <p>...` は編集前に走らせる照会で、指定したパスがどの seam に属し、一緒に動かす必要のあるメンバーがどれかを述べます。台帳だけを読み、git を開きません。
+変更 1 つを台帳に照らします。既定では作業ツリーと `HEAD` の差分を読み、`--since <rev>` を付けるとその revision から `HEAD` までの差分を読みます。`--paths <p>...` は編集前に走らせる照会で、指定したパスがどの seam に属し、一緒に動かす必要のあるメンバーがどれかを述べます。台帳だけを読み、git を開きません。相対パスは `--path` を基準に読みます。
 
 `--deny-asymmetric` は、seam のメンバーの一部だけを触る変更があったときに exit code 3 を返します。付けなければ報告するだけで 0 を返します。実行単位の例外はありません。報告が多すぎる seam は `members` をより細かく切り直します。台帳が無い、または空の場合は何も報告せず 0 を返します。`--deny-asymmetric` を `--paths` と併せて指定すると、使い方の誤りとして拒否します。引き当ては変更を判定しないからです。
 

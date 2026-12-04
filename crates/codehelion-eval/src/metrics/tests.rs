@@ -1,7 +1,7 @@
 use super::*;
 use crate::detected::{DetectedSibling, DetectedSiblingGroup, DetectedSiblingSimilarity};
 use crate::labels::{KnownSibling, LabelPair, NonClone};
-use crate::schema::{Axes, SiblingBasis};
+use crate::schema::{Axes, GateOutcome, SiblingBasis};
 
 fn fragment(file: &str, start: u32, end: u32) -> Fragment {
     Fragment {
@@ -55,6 +55,7 @@ fn self_test_inputs() -> (DetectionResult, LabelSet) {
             ),
         ],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let labels = LabelSet {
         schema_version: 1,
@@ -287,6 +288,7 @@ fn a_zero_denominator_is_unmeasured_while_a_zero_numerator_is_zero() {
         language: results.language,
         findings: Vec::new(),
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let metrics = evaluate(&no_findings, &labels, 0, DEFAULT_MATCH_THRESHOLD, 10);
     assert_eq!(metrics.recall_overall, Some(0.0));
@@ -753,12 +755,14 @@ fn stability_disjoint_runs() {
         language: "rust".to_string(),
         findings: vec![finding("f-a", 1.0, vec![fragment("x.rs", 1, 10)])],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let b = DetectionResult {
         schema_version: 1,
         language: "rust".to_string(),
         findings: vec![finding("f-b", 1.0, vec![fragment("x.rs", 50, 60)])],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let s = stability(&a, &b);
     assert!(!s.identical);
@@ -777,6 +781,7 @@ fn stability_partial_overlap_has_known_jaccard() {
         language: "rust".to_string(),
         findings: vec![finding("a1", 1.0, k1), finding("a2", 1.0, k2.clone())],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let b = DetectionResult {
         schema_version: 1,
@@ -799,6 +804,7 @@ fn stability_partial_overlap_has_known_jaccard() {
             finding("b3", 1.0, k3),
         ],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let s = stability(&a, &b);
     assert!(!s.identical);
@@ -816,12 +822,14 @@ fn rule_stability_exposes_a_removed_rule_without_affecting_another() {
         language: "rust".to_string(),
         findings: vec![unchanged.clone(), removed],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let after = DetectionResult {
         schema_version: 1,
         language: "rust".to_string(),
         findings: vec![unchanged],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
 
     let by_rule = stability_by_rule(&before, &after);
@@ -838,6 +846,7 @@ fn stability_empty_runs_are_identical() {
         language: "rust".to_string(),
         findings: vec![],
         withheld: Vec::new(),
+        search_complete: GateOutcome::Met,
     };
     let s = stability(&empty, &empty);
     assert!(s.identical);

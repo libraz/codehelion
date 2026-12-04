@@ -20,54 +20,53 @@ use super::*;
 /// produces. The fixtures are deliberately small: one seven-token
 /// statement, one two-operation graph and two named origin variants.
 const RECIPES: &[(&str, &str)] = &[
-    ("unit/raw", "689cdefab804c6f24f3c5345446a1c4d"),
-    ("unit/normalized", "9baa2adf8056a522153154e60393bd5b"),
+    ("unit/raw", "ed6903148d596cd137faea08b6d33cda"),
+    ("unit/normalized", "97cf82c322f5c765ea832cd08a609f22"),
     (
         "unit/raw/structural-variant",
-        "0015db42c13098a743722fd0d4f4e3be",
+        "0a2ef22c80f2280f63da250722b6e42a",
     ),
-    ("fragment/raw", "dce9b0e272cce8ed7087e2d23c678069"),
-    ("fragment/normalized", "2e0dcf4c8169cb3b0ddcf84274e10986"),
+    ("fragment/raw", "280fffde38a32d6ec97e07a7ae1d823b"),
+    ("fragment/normalized", "a35d75ed9906391e89c9d39f00e9c139"),
     (
         "fragment/normalized-literal-category",
-        "3a6d9d072723a733bff5df4a68f25bb8",
+        "725a4a5f0ba548676b74cf6ba0db73ae",
     ),
     (
         "fragment/resolved-normalized",
-        "c86908ad9f0559111c9a870a42085e1d",
+        "fc9524104d1ca0c98299f65559b7a011",
     ),
-    ("fragment/semantic", "0e509c4b2ebdc1f89146f3808c587610"),
+    ("fragment/semantic", "8cfa94e47744bca53636ebc35925379f"),
     (
         "fragment/semantic-occurrence",
-        "167ac343dfbdcaafec94ae29987f42bc",
+        "7a74d518db27071fecadfe710b86f07f",
     ),
     (
         "semantic-source-structure",
-        "7b08c9008d02b39a8937952ae474a6b0",
+        "bfd77d323a6b735e5e2f628f87d91044",
     ),
-    ("group/exact", "9935e39ca6d1704796d3f6154e3c7a86"),
-    ("group/structural", "5e5aafde805206ea470409037e0a8484"),
-    ("group/semantic", "6cda7c75620e742ffc9c619149be49b2"),
-    ("group-lineage", "d935a760b7b58b6ed4d7583d812a2083"),
-    ("occurrence/tokens", "04bc4899e55afb6a38e81a9ee5e069e4"),
-    ("occurrence/unit", "ca8da0431af8266dbd15f26479bb6555"),
-    ("occurrence/fragment", "df2b6109841c444d0c39c8a44ee3e9c1"),
-    ("occurrence/finding", "5fce062c3959385b5e8bf406124d835c"),
-    ("occurrence/pair", "342c168d89f6caba98565f2e416f49ed"),
-    ("finding", "f71e71af3b692afdcd12c56d15ce20ab"),
-    ("finding/outside-units", "7ac55433389a44dfdd2c0f82da6a132e"),
+    ("group/exact", "46ca8cdae12a4b8717b9ca70488d02e0"),
+    ("group/semantic", "baa9f3c5a7c8314ef88c6ace31db31cb"),
+    ("group-lineage", "84227c969cfe0f296e8427b6389f5acf"),
+    ("occurrence/tokens", "2c3d2a70b6b1af954a5d14843df9948c"),
+    ("occurrence/unit", "4e11eee5ab8b18e38b43171133f8b07e"),
+    ("occurrence/fragment", "ab06b2a6bbf919472ac4626860a89815"),
+    ("occurrence/finding", "52497c261c91db9870ca60ce73497fb9"),
+    ("occurrence/pair", "c4bb4400b65b6d089ff751d7a93ddf7b"),
+    ("finding", "479a44cfd5040fc6ce8955a1649273a4"),
+    ("finding/outside-units", "ea3ea03f2b6bdfde1b838b9eaef73551"),
     (
         "cross-variant/comparison",
-        "259aa78892a91311fa96b6acd0a10a6e",
+        "0f22813ad3a3d42f276725709390efe9",
     ),
-    ("cross-variant/group", "7f4eaff88f85b99467d02c18aef039e4"),
-    ("cross-variant/member", "32383a2544344d0598e34efeba5d263b"),
+    ("cross-variant/group", "f583045eb1b9e8370b9d25f9c7f8f601"),
+    ("cross-variant/member", "362046219f13b97c561c72b89c4f36df"),
     (
         "cross-language/comparison",
-        "2c3333f53aac9cbc32f0d86670226092",
+        "2ae21c3440e72e8762ae2458e62a505b",
     ),
-    ("cross-language/group", "cfe87596aea9f3377db91718f0ac6680"),
-    ("cross-language/member", "9016b35747fb9718df7adb509cd49682"),
+    ("cross-language/group", "06c4b4dbecb225ab30f81e26f84d39be"),
+    ("cross-language/member", "00ca95e9ac4a0b75ca3fcf350a857a35"),
 ];
 
 /// The two origin variants every cross-program identity below is taken
@@ -214,16 +213,6 @@ fn recipes_of(tokens: &[Token]) -> Vec<(&'static str, String)> {
         ),
         ("group/exact", group.to_hex()),
         (
-            "group/structural",
-            structural_clone_group_fingerprint(
-                &variant,
-                CloneClass::Type3,
-                &fragment_raw,
-                &[fragment_raw, other_fragment],
-            )
-            .to_hex(),
-        ),
-        (
             "group/semantic",
             semantic_clone_group_fingerprint(
                 &variant,
@@ -318,7 +307,7 @@ fn recorded_digest(wanted: &str) -> String {
 /// moves can be read as a recipe change rather than a fixture change.
 #[test]
 fn the_recorded_digests_name_the_context_they_were_taken_under() {
-    assert_eq!(FP_SCHEMA_VERSION, "fp-schema-v1");
+    assert_eq!(FP_SCHEMA_VERSION, "fp-schema-v2");
     assert_eq!(HASH_ALGORITHM, "blake3-128");
     assert_eq!(CROSS_VARIANT_POLICY_VERSION, "cross-variant-exact-v1");
     assert_eq!(CROSS_LANGUAGE_POLICY_VERSION, "cross-language-semantic-v1");
@@ -384,8 +373,8 @@ fn moving_content_leaves_every_recorded_digest_unchanged() {
 fn a_relocated_unit_keeps_its_group_and_finding_identifiers() {
     // Recorded so the recipe behind a scan's reported ids is fixed too,
     // not only the recipe behind each identifier in isolation.
-    const GROUP: &str = "65c474904ea6b8415eb016e4a6f96855";
-    const FINDING: &str = "50e01cb21fc32d2bbcbbdfc6c1409849";
+    const GROUP: &str = "290859e20270c912a38354c35107cb46";
+    const FINDING: &str = "c56b2505303bd316478a1752be947473";
 
     let ids = |ids: &[GroupIds]| {
         ids.iter()

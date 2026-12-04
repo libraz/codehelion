@@ -46,6 +46,8 @@ fn macho_fixture() -> Vec<u8> {
     object.write().expect("write Mach-O fixture")
 }
 
+#[path = "cli/argument_validation.rs"]
+mod argument_validation;
 #[path = "cli/artifact.rs"]
 mod artifact;
 #[path = "cli/artifact_size.rs"]

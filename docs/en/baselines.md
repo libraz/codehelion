@@ -18,7 +18,11 @@ codehelion baseline create .          # record where you are starting from
 `baseline create` freezes the last recorded scan's reported findings into
 `codehelion-baseline.json` (`--file` names another path). `baseline update` drops
 the entries the latest scan no longer reports, which is how a baseline shrinks as
-duplication is actually removed.
+duplication is actually removed. Both accept `--untrusted`, which resolves the
+database an `--untrusted` scan of the same path recorded into.
+
+A baseline file that repeats a build variant, or a group within one, is refused
+when `scan --baseline` reads it.
 
 A baseline names whole groups, so an occurrence's own id written into one matches
 nothing. See [Stable identifiers](stable-ids.md).

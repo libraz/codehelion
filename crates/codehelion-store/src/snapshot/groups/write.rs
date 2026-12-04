@@ -18,7 +18,7 @@ pub(super) fn validate_cross_language_group(
         || !(0.0..=1.0).contains(&group.semantic_confidence)
         || group.rule_id.is_empty()
         || group.correspondence_ids.is_empty()
-        || group.members.len() != 2
+        || group.members.len() < 2
     {
         return Err(StoreError::InvalidSemanticEvidence {
             reason: "cross-language group lacks bounded rule evidence".to_string(),

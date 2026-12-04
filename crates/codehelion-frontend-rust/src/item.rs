@@ -59,17 +59,11 @@ impl ItemKind {
 
     /// The unit kind Fast mode reports this item as, or `None` for an item
     /// that anchors no unit.
-    pub(crate) const fn unit_kind(self) -> Option<UnitKind> {
-        match self {
-            Self::Function => Some(UnitKind::Function),
-            Self::Method => Some(UnitKind::Method),
-            Self::Impl => Some(UnitKind::Impl),
-            Self::Record => Some(UnitKind::Record),
-            Self::Closure => Some(UnitKind::Closure),
-            // A macro definition is a template, not code that runs: its body is
-            // opaque in both modes and anchors nothing.
-            Self::MacroDef => None,
-        }
+    ///
+    /// A macro definition is a template, not code that runs: its body is
+    /// opaque in both modes and anchors nothing.
+    pub(crate) fn unit_kind(self) -> Option<UnitKind> {
+        self.shape().unit_kind()
     }
 
     /// The IR shape Structural mode emits for this item.

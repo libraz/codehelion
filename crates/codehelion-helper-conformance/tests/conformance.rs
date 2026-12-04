@@ -637,7 +637,7 @@ fn a_refused_unit_does_not_cost_a_restart_and_the_rest_go_on() {
     let mut supervisor = supervisor("declines-analysis", 3);
     assert_eq!(
         supervisor.analyze(&unit("src/first.rs"), &[Capability::Types]),
-        Analysis::Missing(Unavailability::NotSupported)
+        Analysis::Missing(Unavailability::UnreadableSchema)
     );
     let said = supervisor.take_diagnostics();
     assert!(
@@ -646,7 +646,7 @@ fn a_refused_unit_does_not_cost_a_restart_and_the_rest_go_on() {
     );
     assert_eq!(
         supervisor.analyze(&unit("src/second.rs"), &[Capability::Types]),
-        Analysis::Missing(Unavailability::NotSupported)
+        Analysis::Missing(Unavailability::UnreadableSchema)
     );
     assert_eq!(
         supervisor.restarts(),

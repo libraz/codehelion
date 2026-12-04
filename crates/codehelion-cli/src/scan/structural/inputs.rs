@@ -87,18 +87,53 @@ pub(super) struct ReportInputs<'a> {
     pub(super) siblings_by_signature: bool,
 }
 
+/// The entropy a finding is judged by and the token count it is judged against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct FindingEntropy {
+    /// Shannon entropy of the deciding member's normalized tokens.
+    pub(super) bits: f64,
+    /// That member's token count.
+    pub(super) tokens: usize,
+}
+
 impl ReportInputs<'_> {
-    pub(super) fn low_entropy(&self, entropy_bits: f64, token_count: usize) -> bool {
-        engine::entropy_ratio(entropy_bits, token_count) < self.entropy_ratio_floor
+    /// The entropy of a finding's most diverse member.
+    ///
+    /// A finding is degenerate repetition only when every copy is, so the
+    /// judgement never turns on which member is canonical. A Fast group agrees
+    /// trivially: its members share one normalized content.
+    pub(super) fn finding_entropy<'t>(
+        &self,
+        members: impl IntoIterator<Item = &'t [Token]>,
+    ) -> FindingEntropy {
+        members
+            .into_iter()
+            .map(|tokens| FindingEntropy {
+                bits: engine::content_entropy_bits(tokens, self.literals),
+                tokens: tokens.len(),
+            })
+            .max_by(|left, right| {
+                engine::entropy_ratio(left.bits, left.tokens)
+                    .total_cmp(&engine::entropy_ratio(right.bits, right.tokens))
+                    .then(left.bits.total_cmp(&right.bits))
+                    .then(left.tokens.cmp(&right.tokens))
+            })
+            .unwrap_or(FindingEntropy {
+                bits: 0.0,
+                tokens: 0,
+            })
+    }
+
+    pub(super) fn low_entropy(&self, entropy: FindingEntropy) -> bool {
+        engine::entropy_ratio(entropy.bits, entropy.tokens) < self.entropy_ratio_floor
     }
 
     pub(super) fn finding_suppression(
         &self,
-        entropy_bits: f64,
-        token_count: usize,
+        entropy: FindingEntropy,
         rule: Option<usize>,
     ) -> Option<report::Suppression> {
-        if self.low_entropy(entropy_bits, token_count) {
+        if self.low_entropy(entropy) {
             Some(report::Suppression {
                 kind: report::SuppressionKind::Noise,
                 reason: Some("low-entropy".to_string()),
@@ -111,13 +146,8 @@ impl ReportInputs<'_> {
         }
     }
 
-    pub(super) fn entropy_suppress_reason(
-        &self,
-        entropy_bits: f64,
-        token_count: usize,
-    ) -> Option<String> {
-        self.low_entropy(entropy_bits, token_count)
-            .then(|| "low-entropy".to_string())
+    pub(super) fn entropy_suppress_reason(&self, entropy: FindingEntropy) -> Option<String> {
+        self.low_entropy(entropy).then(|| "low-entropy".to_string())
     }
 
     /// The tokens one analysed unit covers, in its own file.

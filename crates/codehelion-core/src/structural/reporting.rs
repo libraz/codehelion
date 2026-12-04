@@ -91,9 +91,9 @@ fn measure(a: &UnitView<'_>, b: &UnitView<'_>, config: &VerifyConfig) -> Similar
     verify::verify(a, b, config).breakdown
 }
 
-/// Compute one group's reporting detail: its stable clone fingerprint (anchored
-/// on the medoid's content, folding the member set) and the medoid-to-member
-/// similarity breakdowns.
+/// Compute one group's reporting detail: its stable clone fingerprint (over the
+/// deduplicated member content set) and the medoid-to-member similarity
+/// breakdowns.
 ///
 /// The similarity evidence comes from the verified edges grouping settled the
 /// group with, so the detail costs a lookup per pair rather than an alignment.
@@ -146,13 +146,7 @@ pub(super) fn group_detail(
         },
     );
 
-    let fingerprint = group_fingerprint(
-        group.clone_type,
-        group.canonical,
-        &group.members,
-        units,
-        variant,
-    );
+    let fingerprint = group_fingerprint(group.clone_type, &group.members, units, variant);
 
     GroupDetail {
         fingerprint,
@@ -203,12 +197,11 @@ fn weakest_pair(
 ///
 /// Type-1 identity is exact source content. Type-2 and Type-3 identity is
 /// identifier-normalized content so a consistent rename does not turn an
-/// otherwise unchanged clone relation into a new baseline finding. The
-/// `canonical` member must itself be chosen by that content domain, or the
-/// anchor would reintroduce what the member set leaves out.
+/// otherwise unchanged clone relation into a new baseline finding. Only the
+/// class and the deduplicated set of member contents enter it; which member
+/// is canonical does not.
 pub(super) fn group_fingerprint(
     class: CloneClass,
-    canonical: usize,
     members: &[usize],
     units: &[Unit],
     variant: &BuildVariant,
@@ -217,12 +210,78 @@ pub(super) fn group_fingerprint(
         .iter()
         .map(|&member| units[member].group_content(class))
         .collect();
-    stable_id::structural_clone_group_fingerprint(
-        variant,
-        class,
-        &units[canonical].group_content(class),
-        &member_contents,
-    )
+    stable_id::clone_group_fingerprint(variant, class, &member_contents)
+}
+
+/// Merge the groups that would be reported under one id.
+///
+/// A group id is its class and its deduplicated member content set, so two
+/// groups sharing one state the same relation over the same contents: grouping
+/// can produce them when copies of each content were verified against each
+/// other in two disjoint components. Reporting both would name two findings
+/// with one id, so the first in output order absorbs the others' members.
+///
+/// An absorbed member holds a content the surviving group already holds, and
+/// takes that content's similarity to the medoid; the survivor's cohesion and
+/// confidence become the weaker of the merged groups'.
+pub(super) fn merge_equal_identities(
+    groups: &mut Vec<grouping::StructuralGroup>,
+    units: &[Unit],
+    variant: &BuildVariant,
+) {
+    let mut survivor_of: BTreeMap<CloneGroupFingerprint, usize> = BTreeMap::new();
+    let mut merged: Vec<grouping::StructuralGroup> = Vec::with_capacity(groups.len());
+    for group in std::mem::take(groups) {
+        let fingerprint = group_fingerprint(group.clone_type, &group.members, units, variant);
+        let Some(&index) = survivor_of.get(&fingerprint) else {
+            survivor_of.insert(fingerprint, merged.len());
+            merged.push(group);
+            continue;
+        };
+        absorb(&mut merged[index], &group, units);
+    }
+    *groups = merged;
+}
+
+/// Fold `other`'s members into `into`, both holding one content set.
+fn absorb(into: &mut grouping::StructuralGroup, other: &grouping::StructuralGroup, units: &[Unit]) {
+    let class = into.clone_type;
+    for &member in &other.members {
+        if into.members.contains(&member) {
+            continue;
+        }
+        let content = units[member].group_content(class);
+        let similarity = into
+            .members
+            .iter()
+            .position(|&held| units[held].group_content(class) == content)
+            .map_or(0.0, |position| into.medoid_similarities[position]);
+        into.members.push(member);
+        into.medoid_similarities.push(similarity);
+    }
+    into.min_pairwise = into.min_pairwise.min(other.min_pairwise);
+    into.confidence = weaker_confidence(into.confidence, other.confidence);
+    // Medoid first, then the rest by grouping key, as grouping orders them.
+    let medoid = into.canonical;
+    let mut order: Vec<(usize, f64)> = into
+        .members
+        .iter()
+        .copied()
+        .zip(into.medoid_similarities.iter().copied())
+        .collect();
+    order.sort_by_key(|&(member, _)| (member != medoid, units[member].normalized_content, member));
+    (into.members, into.medoid_similarities) = order.into_iter().unzip();
+}
+
+/// The lower of two confidences.
+const fn weaker_confidence(a: verify::Confidence, b: verify::Confidence) -> verify::Confidence {
+    match (a, b) {
+        (verify::Confidence::Low, _) | (_, verify::Confidence::Low) => verify::Confidence::Low,
+        (verify::Confidence::Medium, _) | (_, verify::Confidence::Medium) => {
+            verify::Confidence::Medium
+        }
+        _ => verify::Confidence::High,
+    }
 }
 
 /// Material work that exists in every member rather than just the medoid.

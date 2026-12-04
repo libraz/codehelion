@@ -220,6 +220,11 @@ fn an_unrepresented_pair_keeps_the_same_shape_classifications_as_a_group() {
             content: FragmentFingerprint::from_bytes(
                 [u8::try_from(index + 1).expect("small test index"); 16],
             ),
+            // Distinct contents, so the pair outside the group names a content
+            // set of its own rather than restating the group's.
+            normalized_content: FragmentFingerprint::from_bytes(
+                [u8::try_from(index + 1).expect("small test index"); 16],
+            ),
             boilerplate: Some(Boilerplate::MacroRepetition),
             ..unit_at(index, 0, names[index].len())
         })

@@ -239,13 +239,13 @@
       "fragments": [
         {
           "file": "lib/lz4hc.c",
-          "start_line": 714,
-          "end_line": 718
+          "start_line": 709,
+          "end_line": 731
         },
         {
           "file": "lib/lz4hc.c",
-          "start_line": 1315,
-          "end_line": 1319
+          "start_line": 1310,
+          "end_line": 1331
         }
       ]
     },
@@ -278,6 +278,118 @@
           "file": "lib/lz4.c",
           "start_line": 1051,
           "end_line": 1055
+        }
+      ]
+    },
+    {
+      "id": "cp-018",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1321,
+          "end_line": 1333
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 2075,
+          "end_line": 2087
+        }
+      ]
+    },
+    {
+      "id": "cp-019-1-2",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 709,
+          "end_line": 712
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1310,
+          "end_line": 1313
+        }
+      ]
+    },
+    {
+      "id": "cp-019-1-3",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 709,
+          "end_line": 712
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 2061,
+          "end_line": 2064
+        }
+      ]
+    },
+    {
+      "id": "cp-019-2-3",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1310,
+          "end_line": 1313
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 2061,
+          "end_line": 2064
+        }
+      ]
+    },
+    {
+      "id": "cp-020",
+      "type": "type-1",
+      "fragments": [
+        {
+          "file": "lib/lz4frame.c",
+          "start_line": 1715,
+          "end_line": 1718
+        },
+        {
+          "file": "lib/lz4frame.c",
+          "start_line": 2003,
+          "end_line": 2006
+        }
+      ]
+    },
+    {
+      "id": "cp-021",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 574,
+          "end_line": 577
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 605,
+          "end_line": 608
+        }
+      ]
+    },
+    {
+      "id": "cp-022",
+      "type": "type-2",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 387,
+          "end_line": 390
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1086,
+          "end_line": 1089
         }
       ]
     }
@@ -792,6 +904,70 @@
           "file": "lib/xxhash.c",
           "start_line": 887,
           "end_line": 891
+        }
+      ]
+    },
+    {
+      "id": "nc-033",
+      "reason": "declaration-run",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 534,
+          "end_line": 537
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1843,
+          "end_line": 1846
+        }
+      ]
+    },
+    {
+      "id": "nc-034",
+      "reason": "parameterised-dispatch",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1254,
+          "end_line": 1260
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 1292,
+          "end_line": 1299
+        }
+      ]
+    },
+    {
+      "id": "nc-035",
+      "reason": "declaration-run",
+      "fragments": [
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 939,
+          "end_line": 942
+        },
+        {
+          "file": "lib/lz4hc.c",
+          "start_line": 958,
+          "end_line": 961
+        }
+      ]
+    },
+    {
+      "id": "nc-036",
+      "reason": "type-specialised-variant",
+      "fragments": [
+        {
+          "file": "lib/lz4frame.c",
+          "start_line": 206,
+          "end_line": 218
+        },
+        {
+          "file": "lib/lz4frame.c",
+          "start_line": 187,
+          "end_line": 195
         }
       ]
     }

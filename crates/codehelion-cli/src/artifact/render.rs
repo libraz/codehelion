@@ -7,7 +7,7 @@ use codehelion_artifact::short_name::short_name;
 
 use super::correlation::{self, AttributionBasis, RefactorSavingsAssumption};
 use super::metrics;
-use super::model::{ArtifactReport, ReportFact, column};
+use super::model::{ArtifactContainment, ArtifactReport, ReportFact, column};
 use super::{Context, Result, Write, csv};
 use crate::report::render::format::noun_form_of;
 
@@ -149,6 +149,18 @@ pub(super) fn render_fact_lines<R>(
         }
     }
     Ok(())
+}
+
+/// The line stating every ceiling an untrusted run installed, worded the same
+/// for an analysis and for a comparison.
+pub(super) fn containment_line(containment: &ArtifactContainment) -> String {
+    format!(
+        "untrusted containment: input {}, worker timeout {}s, worker memory {}, debug-derived structures {}",
+        counted(containment.max_input_bytes, "byte", "bytes"),
+        containment.worker_timeout_seconds,
+        counted(containment.worker_memory_limit_bytes, "byte", "bytes"),
+        containment.max_debug_derived_items,
+    )
 }
 
 /// Say how many entries a capped list left to the JSON output.

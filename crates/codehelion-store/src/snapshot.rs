@@ -115,7 +115,7 @@ pub struct PriorityRow {
 pub struct SimilarityBreakdownRow {
     /// The composite-weight recipe version this was scored under.
     pub weight_version: String,
-    /// Verbatim agreement of aligned statements' leading tokens.
+    /// Verbatim token agreement over the whole span of aligned statements.
     pub lexical: f64,
     /// Rename-invariant structural agreement.
     pub structural: f64,

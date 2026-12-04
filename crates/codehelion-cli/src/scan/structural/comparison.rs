@@ -39,7 +39,8 @@ use codehelion_store::snapshot::{
     CrossLanguageComparisonSnapshot, CrossLanguageSemanticGroupRow, CrossLanguageSemanticMemberRow,
     CrossVariantComparisonSnapshot, CrossVariantGroupRow, CrossVariantMemberRow,
 };
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The normal partitions are the source of truth for whether a comparison
@@ -611,8 +612,10 @@ pub(super) fn prepare_cross_language_comparison(
         verify_cross_language_candidates(&inputs, &candidates.pairs),
         cfg,
     );
-    let mut store_groups = Vec::with_capacity(verified.len());
-    let mut report_groups = Vec::with_capacity(verified.len());
+    let mut store_groups: Vec<CrossLanguageSemanticGroupRow> = Vec::with_capacity(verified.len());
+    let mut report_groups: Vec<report::CrossLanguageGroup> = Vec::with_capacity(verified.len());
+    // Pairs naming one content set under one rule are one group: one id, one row.
+    let mut group_at: BTreeMap<stable_id::CrossLanguageGroupId, usize> = BTreeMap::new();
     for (candidate, matched) in verified {
         let left = &units[candidate.left];
         let right = &units[candidate.right];
@@ -627,60 +630,77 @@ pub(super) fn prepare_cross_language_comparison(
             left.confidence_evidence(),
             right.confidence_evidence(),
         );
-        let correspondence_ids: Vec<String> = matched
-            .correspondence_ids
-            .iter()
-            .map(|id| (*id).to_string())
-            .collect();
-        let members = [left, right];
-        let store_members = members
-            .iter()
-            .map(|unit| {
-                Ok(CrossLanguageSemanticMemberRow {
-                    member_id: stable_id::cross_language_member_id(
-                        &group_id,
-                        &unit.origin_variant,
-                        &unit.occurrence,
-                    ),
-                    origin_variant: unit.origin_variant.clone(),
-                    language: unit.language,
-                    file_path: unit.file_path.clone(),
-                    start_line: unit.start_line,
-                    end_line: unit.end_line,
-                    unit_name: unit.name.clone(),
-                    graph_schema_version: unit.graph.schema_version.clone(),
-                    graph_json: serde_json::to_string(&unit.graph)
-                        .context("serializing cross-language semantic graph")?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        store_groups.push(CrossLanguageSemanticGroupRow {
-            group_id,
-            rule_id: matched.rule.id.to_string(),
-            rule_version: matched.rule.version,
-            semantic_confidence,
-            correspondence_ids: correspondence_ids.clone(),
-            members: store_members,
-        });
-        report_groups.push(report::CrossLanguageGroup {
-            id: group_id.to_hex(),
-            rule_id: matched.rule.id.to_string(),
-            rule_version: matched.rule.version,
-            semantic_confidence,
-            correspondence_ids,
-            members: members
+        let at = match group_at.entry(group_id) {
+            Entry::Occupied(entry) => {
+                let at = *entry.get();
+                let (store, shown) = (&mut store_groups[at], &mut report_groups[at]);
+                store.semantic_confidence = store.semantic_confidence.min(semantic_confidence);
+                shown.semantic_confidence = store.semantic_confidence;
+                at
+            }
+            Entry::Vacant(entry) => {
+                let correspondence_ids: Vec<String> = matched
+                    .correspondence_ids
+                    .iter()
+                    .map(|id| (*id).to_string())
+                    .collect();
+                let at = store_groups.len();
+                store_groups.push(CrossLanguageSemanticGroupRow {
+                    group_id,
+                    rule_id: matched.rule.id.to_string(),
+                    rule_version: matched.rule.version,
+                    semantic_confidence,
+                    correspondence_ids: correspondence_ids.clone(),
+                    members: Vec::new(),
+                });
+                report_groups.push(report::CrossLanguageGroup {
+                    id: group_id.to_hex(),
+                    rule_id: matched.rule.id.to_string(),
+                    rule_version: matched.rule.version,
+                    semantic_confidence,
+                    correspondence_ids,
+                    members: Vec::new(),
+                });
+                entry.insert(at);
+                at
+            }
+        };
+        for unit in [left, right] {
+            let member_id = stable_id::cross_language_member_id(
+                &group_id,
+                &unit.origin_variant,
+                &unit.occurrence,
+            );
+            let store = &mut store_groups[at];
+            if store
+                .members
                 .iter()
-                .map(|unit| report::CrossLanguageMember {
-                    origin_variant: unit.origin_variant.clone(),
-                    language: unit.language.name().to_string(),
-                    file: crate::scan::display_path(&unit.file_path),
-                    start_line: unit.start_line,
-                    end_line: unit.end_line,
-                    name: unit.name.clone(),
-                    graph: unit.graph.clone(),
-                })
-                .collect(),
-        });
+                .any(|member| member.member_id == member_id)
+            {
+                continue;
+            }
+            store.members.push(CrossLanguageSemanticMemberRow {
+                member_id,
+                origin_variant: unit.origin_variant.clone(),
+                language: unit.language,
+                file_path: unit.file_path.clone(),
+                start_line: unit.start_line,
+                end_line: unit.end_line,
+                unit_name: unit.name.clone(),
+                graph_schema_version: unit.graph.schema_version.clone(),
+                graph_json: serde_json::to_string(&unit.graph)
+                    .context("serializing cross-language semantic graph")?,
+            });
+            report_groups[at].members.push(report::CrossLanguageMember {
+                origin_variant: unit.origin_variant.clone(),
+                language: unit.language.name().to_string(),
+                file: crate::scan::display_path(&unit.file_path),
+                start_line: unit.start_line,
+                end_line: unit.end_line,
+                name: unit.name.clone(),
+                graph: unit.graph.clone(),
+            });
+        }
     }
     let finished_at = rfc3339_now();
     let root_path = path_key(root);
@@ -938,6 +958,46 @@ mod posting_ceiling_tests {
             member_ids(&after).len(),
             "members stay distinct"
         );
+    }
+
+    /// Two Rust copies of one window matching the same C++ window name the same
+    /// content set, so both pairs are one group: one id, three distinct members,
+    /// and a snapshot the store accepts.
+    #[test]
+    fn copies_naming_one_content_set_are_one_cross_language_group() {
+        let mut units = one_bucket_of_three();
+        units[1].origin_variant = "origin-a".to_owned();
+        units[1].graph = units[0].graph.clone();
+        units[1].content = units[0].content;
+        for (rank, unit) in (1..).zip(units.iter_mut().take(2)) {
+            let host = stable_id::UnitFingerprint::from_bytes([rank; 16]);
+            unit.occurrence =
+                stable_id::semantic_occurrence_fingerprint(unit.content, &host, u32::from(rank));
+        }
+        assert_ne!(units[0].occurrence, units[1].occurrence);
+
+        let prepared = prepare_cross_language_comparison(
+            Path::new("/tree"),
+            "2026-01-01T00:00:00Z",
+            &units,
+            &Config::default(),
+        )
+        .expect("the comparison prepares")
+        .expect("two origins holding both languages compare");
+
+        assert_eq!(prepared.report.groups.len(), 1);
+        assert_eq!(prepared.groups.len(), 1);
+        assert_eq!(prepared.report.groups[0].members.len(), 3);
+        let member_ids: BTreeSet<_> = prepared.groups[0]
+            .members
+            .iter()
+            .map(|member| member.member_id)
+            .collect();
+        assert_eq!(member_ids.len(), 3);
+        codehelion_store::Store::open_in_memory()
+            .expect("an in-memory store opens")
+            .record_cross_language_comparison(&prepared.snapshot())
+            .expect("one row per group id is accepted");
     }
 
     /// The same tree under no configured ceiling pairs the bucket, which is what

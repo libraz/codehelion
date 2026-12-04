@@ -8,11 +8,11 @@
 use ra_ap_syntax::{SyntaxKind, SyntaxNode};
 
 use super::is_trivia;
-use super::signature::GenericBinding;
+use super::signature::{GenericBinding, GenericBindings};
 
 pub(super) fn compact_node_with_generics(
     node: &SyntaxNode,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     let mut out = String::new();
     for token in node
@@ -36,18 +36,16 @@ pub(super) fn compact_node_with_generics(
 
 pub(super) fn compact_element_with_generics(
     node: &SyntaxNode,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> String {
     compact_node_with_generics(node, generic_bindings)
 }
 
 fn rust_generic_binding_for_token<'a>(
     token: &ra_ap_syntax::SyntaxToken,
-    generic_bindings: &'a [GenericBinding],
+    generic_bindings: &'a GenericBindings,
 ) -> Option<&'a GenericBinding> {
-    let binding = generic_bindings
-        .iter()
-        .find(|binding| binding.name == token.text())?;
+    let binding = generic_bindings.get(token.text())?;
     if token
         .prev_token()
         .is_some_and(|previous| previous.kind() == SyntaxKind::COLON2)

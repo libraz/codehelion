@@ -6,9 +6,9 @@ use codehelion_artifact::metrics::ReportedSize;
 use codehelion_artifact::ownership::Ownership;
 
 use super::{
-    artifact_import_kind_label, attribution_basis_label, counted, display_name, listed_names, noun,
-    optional_bytes, refactor_savings_assumption_text, render_fact_lines, render_omitted,
-    stated_bytes, symbol_names,
+    artifact_import_kind_label, attribution_basis_label, containment_line, counted, display_name,
+    listed_names, noun, optional_bytes, refactor_savings_assumption_text, render_fact_lines,
+    render_omitted, stated_bytes, symbol_names,
 };
 use crate::artifact::model::{
     ARTIFACT_FACTS, ArtifactReport, AssumptionScope, DuplicateGroupReport, NameStemReport,
@@ -33,15 +33,7 @@ pub(in crate::artifact) fn render_text(
         )?;
     }
     if let Some(containment) = &report.containment {
-        writeln!(
-            out,
-            "untrusted containment: input {}, worker timeout {}s, worker memory {}, \
-             debug-derived structures {}",
-            counted(containment.max_input_bytes, "byte", "bytes"),
-            containment.worker_timeout_seconds,
-            counted(containment.worker_memory_limit_bytes, "byte", "bytes"),
-            containment.max_debug_derived_items,
-        )?;
+        writeln!(out, "{}", containment_line(containment))?;
     }
     writeln!(out, "observed bytes: {}", report.observed_bytes)?;
     writeln!(out, "code section bytes: {}", report.code_section_bytes)?;

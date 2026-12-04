@@ -14,6 +14,12 @@ use codehelion_core::semantic::{SOG_SCHEMA_VERSION, SemanticOperationGraph};
 use rusqlite::{OptionalExtension, Row, params};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The row of one run's clone group, sought through the fingerprint index.
+const RUN_GROUP_BY_FINGERPRINT: &str = "SELECT g.id
+     FROM clone_group g
+     JOIN fingerprint f ON f.id = g.group_fingerprint_id
+     WHERE g.scan_run_id = ?1 AND f.kind = 'clone_group' AND f.hash = ?2";
+
 impl Store {
     /// Look up one supplemental sibling by the finding id exported in reports.
     ///
@@ -110,6 +116,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_near_misses(&self, run_id: i64) -> Result<Vec<StoredNearMiss>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         self.conn
             .prepare(
                 "SELECT n.estimated_jaccard,
@@ -179,6 +186,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_groups(&self, run_id: i64) -> Result<Vec<StoredGroup>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut stmt = self.conn.prepare(&format!(
             "SELECT g.id, lower(hex(f.hash)), g.clone_type, g.score, g.entropy_bits,
                     g.suppress_reason, g.boilerplate, g.member_scope, g.test_code,
@@ -343,6 +351,7 @@ impl Store {
     ///
     /// Returns malformed ids and any underlying database error.
     pub fn run_holds_group(&self, run_id: i64, fingerprint_hex: &str) -> Result<bool, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let fingerprint = super::common::parse_hex_id(fingerprint_hex)?;
         let found: Option<i64> = self
             .conn
@@ -439,20 +448,19 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns any underlying database error.
+    /// Returns malformed ids and any underlying database error.
     pub fn run_group_priority(
         &self,
         run_id: i64,
         group_fingerprint_hex: &str,
     ) -> Result<Option<StoredPriority>, StoreError> {
+        self.ensure_completed_run(run_id)?;
+        let fingerprint = super::common::parse_hex_id(group_fingerprint_hex)?;
         let group_id = self
             .conn
             .query_row(
-                "SELECT g.id
-                 FROM clone_group g
-                 JOIN fingerprint f ON f.id = g.group_fingerprint_id
-                 WHERE g.scan_run_id = ?1 AND lower(hex(f.hash)) = ?2",
-                params![run_id, group_fingerprint_hex],
+                RUN_GROUP_BY_FINGERPRINT,
+                params![run_id, fingerprint.as_slice()],
                 |row| row.get(0),
             )
             .optional()?;
@@ -569,6 +577,7 @@ impl Store {
         reason = "the persisted summary columns and their row offsets remain adjacent"
     )]
     pub fn run_summary_row(&self, run_id: i64) -> Result<Option<SummaryRow>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let summary = self
             .conn
             .query_row(
@@ -816,6 +825,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_findings(&self, run_id: i64) -> Result<Vec<StoredFinding>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT lower(hex(gf.hash)), fi.clone_confidence, fi.final_priority,
                     s.scope
@@ -878,6 +888,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_group_origins(&self, run_id: i64) -> Result<Vec<StoredGroupOrigin>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut statement = self.conn.prepare(
             "SELECT lower(hex(f.hash)), lower(hex(p.parent_fingerprint)), p.shared_content,
                     p.compared_content
@@ -910,6 +921,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_group_fingerprints(&self, run_id: i64) -> Result<BTreeSet<String>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let mut statement = self.conn.prepare(
             "SELECT lower(hex(f.hash))
              FROM clone_group g
@@ -937,6 +949,7 @@ impl Store {
         run_id: i64,
         limit: usize,
     ) -> Result<Vec<String>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut statement = self.conn.prepare(
             "SELECT lower(hex(f.hash))
@@ -954,5 +967,38 @@ impl Store {
             .query_map(params![run_id, limit], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(fingerprints)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::RUN_GROUP_BY_FINGERPRINT;
+    use crate::connection::connect_in_memory;
+    use crate::schema::initialize;
+
+    /// A replay asks for one group's priority per group, so each lookup must
+    /// seek the fingerprint index rather than read every group of the run.
+    #[test]
+    fn a_group_priority_lookup_seeks_the_fingerprint_index() {
+        let mut conn = connect_in_memory().unwrap();
+        initialize(&mut conn).unwrap();
+        let mut statement = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {RUN_GROUP_BY_FINGERPRINT}"))
+            .unwrap();
+        let plan = statement
+            .query_map((1_i64, vec![0_u8; 16]), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_fingerprint_kind_hash")),
+            "the priority lookup does not use the fingerprint index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("SCAN fingerprint")),
+            "the priority lookup reads every fingerprint: {plan:?}"
+        );
     }
 }

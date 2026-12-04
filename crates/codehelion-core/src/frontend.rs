@@ -248,9 +248,10 @@ pub enum UnitKind {
     Method,
     /// An `impl` block.
     Impl,
-    /// A record body: a `class`, `struct` or `union` definition.
+    /// A class, struct, union or enum definition.
     Record,
-    /// A closure or lambda with a block body.
+    /// A closure or lambda; Fast mode anchors block-bodied ones only,
+    /// Structural every closure expression.
     Closure,
 }
 
@@ -401,7 +402,12 @@ impl<'s> IrAssembly<'s> {
             .line_starts
             .partition_point(|&start| start <= byte)
             .saturating_sub(1);
-        let line_start = self.line_starts.get(line_index).copied().unwrap_or(0);
+        // A leading BOM is an encoding marker, not a character of line 1.
+        let line_start = if line_index == 0 && self.source.starts_with('\u{feff}') {
+            '\u{feff}'.len_utf8()
+        } else {
+            self.line_starts.get(line_index).copied().unwrap_or(0)
+        };
         let (cursor_byte, cursor_chars) = self.column_cursor.get();
         let (from, base) = if line_start <= cursor_byte && cursor_byte <= byte {
             (cursor_byte, cursor_chars)
@@ -663,6 +669,18 @@ mod tests {
         // not two.
         assert_eq!(assembly.line_column(e_acute + 'é'.len_utf8()), (1, 6));
         let second_line = source.find("let b").unwrap_or_default();
+        assert_eq!(assembly.line_column(second_line), (2, 1));
+    }
+
+    #[test]
+    fn a_leading_bom_takes_no_column() {
+        let source = "\u{feff}int x;\nint y;\n";
+        let assembly = IrAssembly::new(source);
+        let bom = '\u{feff}'.len_utf8();
+        assert_eq!(assembly.line_column(bom), (1, 1));
+        assert_eq!(assembly.line_column(bom + "int ".len()), (1, 5));
+        assert_eq!(assembly.line_column(0), (1, 1));
+        let second_line = source.find("int y").unwrap_or_default();
         assert_eq!(assembly.line_column(second_line), (2, 1));
     }
 

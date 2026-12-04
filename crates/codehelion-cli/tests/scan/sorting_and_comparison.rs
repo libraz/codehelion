@@ -296,14 +296,15 @@ fn an_identifier_floor_narrows_the_listing_without_moving_a_count() {
         "the renamed copies sit under the floor and should have gone: {floored}"
     );
 
-    // Exports carry the findings rather than a reading of them.
-    assert_eq!(
-        group_ids(&scan_json_with(root, &["--mode", "structural"])),
-        group_ids(&scan_json_with(
-            root,
-            &["--mode", "structural", "--min-identifier-jaccard", "0.9"],
-        )),
-    );
+    // Exports carry the findings rather than a reading of them, so a text-only
+    // floor is refused there instead of being silently ignored.
+    let refused = cmd()
+        .current_dir(root)
+        .args(["scan", ".", "--format", "json", "--mode", "structural"])
+        .args(["--min-identifier-jaccard", "0.9"])
+        .output()
+        .expect("run scan");
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
 }
 
 #[test]

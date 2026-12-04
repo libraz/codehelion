@@ -248,6 +248,14 @@ scanning a subdirectory reuses the repository's database rather than starting a
 new one; a scan root outside any repository holds its own. `--db <path>` overrides
 the location.
 
+A configured `database` resolves by who supplied it. The built-in default and a
+file named with `--config` are the operator's: a relative path is placed under
+the repository holding the scan root and an absolute one is allowed. A
+`codehelion.toml` found in the scanned tree is not, so its path is confined to
+the scan path; an absolute or escaping one is refused. `--untrusted` applies that
+confinement to every configured path, a `--config` file included. `--db` is a
+deliberate operator choice and is never confined.
+
 Add `.codehelion/` to the repository's `.gitignore`. This database is not an
 expendable build cache: it is where the run history the reports and the churn
 summary are derived from lives.
@@ -256,7 +264,9 @@ Completed scans are stored there, and text, JSON and SARIF reports are exports
 from those snapshots. An unchanged tree reuses its compatible completed run;
 `--no-reuse` records a fresh one. What reuse saves is the recording half of a run,
 and `-v` prints the two halves separately, so how much it costs is measurable
-rather than guessed at.
+rather than guessed at. Under `--untrusted` the run history in a database found
+by default or by configuration is not read back, so nothing is reused; reuse
+there needs `--db` naming a database outside the tree.
 
 ```sh
 codehelion cache status        # location, size, and what is in it

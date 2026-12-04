@@ -97,7 +97,7 @@ mod recorded;
 use crate::scan::write_output;
 use calibration_report::{
     calibration_clone_group, calibration_database, read_build_variant,
-    record_comparison_calibration,
+    record_comparison_calibration, validate_args,
 };
 use input::{
     compare_untrusted_containment, inspect, read_artifact_input, resolve_wasm_source_maps,
@@ -151,7 +151,6 @@ fn run_direct(args: &ArtifactArgs, out: &mut impl Write) -> Result<Outcome> {
         args.input_format,
         args.debug_file.as_deref(),
         args.arch.as_deref(),
-        args.untrusted,
         &compression_algorithms(&args.compressed),
         "compression",
     )?;
@@ -306,6 +305,7 @@ use correlation::ArtifactCorrelationReport;
 /// Returns an error under the same conditions as [`run`]. The artifacts are
 /// read as bytes only; neither one is executed.
 pub fn compare(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Outcome> {
+    validate_args(args)?;
     let mut args = args.clone();
     if args.untrusted {
         clamp_untrusted_artifact_limits(
@@ -327,6 +327,7 @@ pub fn compare(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Outco
 
 /// Run an artifact comparison in the already isolated worker process.
 fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Outcome> {
+    validate_args(args)?;
     worker::set_stage("persistence setup");
     // Owner labels follow `[artifact] own` exactly as analyze reads it.
     let config = crate::config::load(None, FilePath::new("."))?;
@@ -343,7 +344,6 @@ fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Ou
         args.input_format,
         None,
         args.arch.as_deref(),
-        args.untrusted,
         &compression_algorithms(&args.compressed),
         "compression before artifact",
     )?;
@@ -354,7 +354,6 @@ fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Ou
         args.input_format,
         None,
         args.arch.as_deref(),
-        args.untrusted,
         &compression_algorithms(&args.compressed),
         "compression after artifact",
     )?;

@@ -37,6 +37,91 @@ fn structural_entropy_floor_marks_and_persists_low_entropy_noise() {
     );
 }
 
+/// A renamed copy of [`ALPHA_RS`].
+const ALPHA_RENAMED_RS: &str = "pub fn gamma(input: &[u32]) -> u32 {
+    let mut total = 0u32;
+    let mut steps = 0u32;
+    for entry in input {
+        if *entry > 10 {
+            total = total.wrapping_add(*entry);
+        } else {
+            total = total.wrapping_sub(1);
+        }
+        steps += 1;
+    }
+    total = total.wrapping_mul(3);
+    return total + steps;
+}
+";
+
+/// A renamed copy of [`GAPPED_RS`].
+const GAPPED_RENAMED_RS: &str = "pub fn delta(batch: &[u32]) -> u32 {
+    let mut level = 3u32;
+    let mut round = 7u32;
+    for piece in batch {
+        if *piece > 99 {
+            level = level.wrapping_add(*piece);
+        } else {
+            level = level.wrapping_sub(2);
+        }
+        round += 4;
+    }
+    level = level.wrapping_mul(8);
+    let extra = level ^ round;
+    return level + round + extra;
+}
+";
+
+#[test]
+fn low_entropy_noise_does_not_depend_on_which_member_is_canonical() {
+    // Entropy ratios: the alpha shape 0.753, the gapped shape 0.743. The floor
+    // sits between them, so only a judgement read off the canonical member
+    // could flip when the third copy moves the medoid.
+    let scan = |third: &str| {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), ALPHA_RS).unwrap();
+        std::fs::write(root.join("src/b.rs"), GAPPED_RS).unwrap();
+        std::fs::write(root.join("src/c.rs"), third).unwrap();
+        std::fs::write(root.join("codehelion.toml"), "entropy-ratio-floor = 0.75\n").unwrap();
+        let report = scan_json(root);
+        let groups = report["groups"].as_array().expect("groups").clone();
+        assert_eq!(groups.len(), 1, "{groups:#?}");
+        let group = &groups[0];
+        let canonical = group["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .find(|member| member["canonical"] == true)
+            .and_then(|member| member["unit"].as_str())
+            .expect("canonical member")
+            .to_string();
+        let store = open_store(root);
+        let run = store.latest_run().unwrap().expect("recorded run");
+        let stored = store.run_groups(run.id).unwrap();
+        assert_eq!(stored.len(), 1);
+        (
+            canonical,
+            group["suppressed"].clone(),
+            group["entropy_bits"].as_f64().expect("entropy"),
+            stored[0].suppress_reason.clone(),
+            stored[0].entropy_bits,
+        )
+    };
+
+    let alpha_medoid = scan(ALPHA_RENAMED_RS);
+    let gapped_medoid = scan(GAPPED_RENAMED_RS);
+    assert_eq!(alpha_medoid.0, "alpha");
+    assert_eq!(gapped_medoid.0, "beta");
+    assert_eq!(alpha_medoid.1, serde_json::Value::Null);
+    assert_eq!(gapped_medoid.1, serde_json::Value::Null);
+    assert_eq!(alpha_medoid.2.to_bits(), gapped_medoid.2.to_bits());
+    assert_eq!((alpha_medoid.3, gapped_medoid.3), (None, None));
+    assert_eq!(alpha_medoid.4.to_bits(), gapped_medoid.4.to_bits());
+}
+
 /// Two routines that are nothing but macro invocations: a duplicate a reader
 /// would not act on, and larger than the real clone above so ranking, not
 /// size, decides where it lands.

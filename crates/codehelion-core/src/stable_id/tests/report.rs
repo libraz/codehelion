@@ -152,3 +152,41 @@ fn a_duplicate_pasted_in_another_file_moves_no_existing_finding_id() {
         .collect();
     assert_eq!(distinct.len(), 3, "each occurrence keeps its own identity");
 }
+
+/// A member's content is what lineage overlap measures, so it must not move
+/// with the group's class: the same two copies stored first as a Type-1 group
+/// and then as a Type-2 group share their member contents, while the group
+/// fingerprints still differ by class.
+#[test]
+fn member_contents_are_raw_whatever_the_group_class() {
+    let files = [file_without_units("alpha"), file_without_units("beta")];
+    let no_units: Vec<crate::frontend::Unit> = Vec::new();
+    let inputs: Vec<InputFile<'_>> = files
+        .iter()
+        .map(|tokens| InputFile {
+            tokens,
+            units: &no_units,
+        })
+        .collect();
+    let contexts = [ctx(); 2];
+    let ids_as = |class: CloneClass| {
+        let mut report = report_over_files_without_units(&files);
+        report.groups[0].clone_type = class;
+        report_ids(&inputs, &contexts, &variant(), &report, LiteralNorm::Full)
+    };
+
+    let verbatim = ids_as(CloneClass::Type1);
+    let renamed = ids_as(CloneClass::Type2);
+
+    let member_contents = |ids: &[GroupIds]| -> Vec<FragmentFingerprint> {
+        ids[0].members.iter().map(|member| member.content).collect()
+    };
+    assert_eq!(member_contents(&verbatim), member_contents(&renamed));
+    let raw = fragment_fingerprint(&variant(), &ctx(), "member", &sample(), ContentNorm::Raw);
+    assert!(
+        member_contents(&renamed)
+            .iter()
+            .all(|&content| content == raw)
+    );
+    assert_ne!(verbatim[0].fingerprint, renamed[0].fingerprint);
+}

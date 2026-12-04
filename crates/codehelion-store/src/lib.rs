@@ -34,6 +34,7 @@ pub mod schema;
 pub mod seam;
 pub mod snapshot;
 
+mod connection;
 mod preflight;
 
 pub use fingerprint::BuildVariantFingerprint;
@@ -43,12 +44,8 @@ pub use path_key::{display_path, path_key, path_label};
 use lifecycle::DatabaseKey;
 
 use std::path::Path;
-use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
-
-/// Time one local connection waits for another codehelion writer to finish.
-const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Render a 16-byte persisted fingerprint in its canonical lowercase form.
 #[must_use]
@@ -118,6 +115,26 @@ pub enum StoreError {
     UnsupportedSchema {
         /// Version recorded in the database, or zero when its layout has no marker.
         found: i64,
+    },
+    /// An existing database holds a schema object this build did not create,
+    /// such as a trigger or view another program planted.
+    #[error(
+        "database holds {kind} {name:?}, which is not part of codehelion's schema; nothing in it was run and the database was left unchanged; move it aside or choose another --db path"
+    )]
+    ForeignSchemaObject {
+        /// The object's type as `SQLite` records it: table, index, view, trigger.
+        kind: String,
+        /// The object's name.
+        name: String,
+    },
+    /// An existing database holds rows referring to rows it does not hold,
+    /// which a database codehelion wrote never does.
+    #[error(
+        "database holds {table} rows that refer to rows it does not contain, which codehelion never writes; the database was left unchanged; move it aside or choose another --db path"
+    )]
+    DanglingReference {
+        /// The table holding the dangling rows.
+        table: String,
     },
     /// A snapshot member referenced a unit index that does not exist.
     #[error("snapshot member references unit index {index}, but only {units} units were given")]
@@ -336,7 +353,9 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::UnsupportedSchema`] when an incompatible layout
-    /// exists at the path; otherwise any underlying database error.
+    /// exists at the path, [`StoreError::ForeignSchemaObject`] when it holds
+    /// an object this build does not create; otherwise any underlying database
+    /// error.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         preflight::reject_orphaned_sidecars(path)?;
         let existing = std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0);
@@ -348,14 +367,13 @@ impl Store {
             preflight::validate_existing(path)?;
         }
         let mut conn = if existing {
-            Connection::open_with_flags(
+            connection::connect(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )?
         } else {
-            Connection::open(path)?
+            connection::connect(path, OpenFlags::default())?
         };
-        conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // Initialize only a fresh path. Existing databases have already been
         // validated against a private copy and must be validated once more
@@ -385,19 +403,19 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`StoreError::UnsupportedSchema`] for an empty or incompatible
-    /// database, and an underlying database error when the path is absent or
-    /// unreadable.
+    /// database, [`StoreError::ForeignSchemaObject`] for one holding an object
+    /// this build does not create, and an underlying database error when the
+    /// path is absent or unreadable.
     pub fn open_existing(path: &Path) -> Result<Self, StoreError> {
         preflight::reject_orphaned_sidecars(path)?;
         let existing = std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0);
         if existing {
             preflight::validate_existing(path)?;
         }
-        let conn = Connection::open_with_flags(
+        let conn = connection::connect(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
         conn.pragma_update(None, "foreign_keys", true)?;
         // A compatible existing database is validated again after the real
         // connection is acquired. This closes the race between private
@@ -415,11 +433,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        Self::from_connection(Connection::open_in_memory()?)
-    }
-
-    fn from_connection(mut conn: Connection) -> Result<Self, StoreError> {
-        conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
+        let mut conn = connection::connect_in_memory()?;
         conn.pragma_update(None, "foreign_keys", true)?;
         schema::initialize(&mut conn)?;
         let mut store = Self {
@@ -473,6 +487,8 @@ impl Store {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -480,6 +496,33 @@ mod tests {
         assert_eq!(directory_of("source.rs"), "");
         assert_eq!(directory_of("src/nested/source.rs"), "src/nested");
         assert_eq!(directory_of("src\\nested\\source.rs"), "src\\nested");
+    }
+
+    /// A database file can come from the scanned tree, so no handle trusts
+    /// its schema: functions with side effects stay out of reach of its
+    /// definitions, and ordinary SQL cannot rewrite them.
+    #[test]
+    fn every_handle_distrusts_the_schema_it_opens() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("audit.db");
+        drop(Store::open(&path).unwrap());
+        let handles = [
+            ("in-memory", Store::open_in_memory().unwrap()),
+            ("open", Store::open(&path).unwrap()),
+            ("open_existing", Store::open_existing(&path).unwrap()),
+        ];
+        for (label, store) in &handles {
+            let trusted: i64 = store
+                .conn
+                .pragma_query_value(None, "trusted_schema", |row| row.get(0))
+                .unwrap();
+            assert_eq!(trusted, 0, "{label} trusts the schema");
+            let rewrite = store.conn.execute_batch(
+                "PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master SET sql = sql WHERE name = 'scan_run';",
+            );
+            assert!(rewrite.is_err(), "{label} let SQL rewrite the schema");
+        }
     }
 
     #[test]

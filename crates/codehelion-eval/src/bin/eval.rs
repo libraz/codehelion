@@ -21,7 +21,7 @@ use codehelion_eval::metrics::{
     DEFAULT_MATCH_THRESHOLD, evaluate, evaluate_by_rule, evaluate_siblings, stability,
     stability_by_rule,
 };
-use codehelion_eval::schema::DetectionResult;
+use codehelion_eval::schema::{DetectionResult, GateOutcome};
 
 /// Score detection-prototype output against a labelled corpus.
 #[derive(Debug, Parser)]
@@ -80,6 +80,12 @@ fn main() -> Result<()> {
 
     let loc = args.loc.unwrap_or(scanned_lines);
     let metrics = evaluate(&results, &labels, loc, args.threshold, args.top_k);
+    if results.search_complete != GateOutcome::Met {
+        println!(
+            "search completeness: {}; these scores may cover only part of the candidates\n",
+            results.search_complete.as_str()
+        );
+    }
     println!("{metrics}");
     println!(
         "{}",

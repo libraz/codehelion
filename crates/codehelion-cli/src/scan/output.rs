@@ -156,12 +156,7 @@ pub(crate) fn text_options(options: &ReportOutput<'_>) -> report::TextOptions {
 /// Returns a usage error for a text-only flag with another format, and an
 /// error when the destination exists and `force` is unset.
 pub(crate) fn validate_report_output(options: &ReportOutput<'_>) -> Result<()> {
-    validate_presentation_options(
-        options.format,
-        options.show_suppressed,
-        options.show_siblings,
-        options.show_near_misses,
-    )?;
+    validate_presentation_options(options)?;
     if let Some(path) = options.output
         && !options.force
         && std::fs::symlink_metadata(path).is_ok()
@@ -172,25 +167,31 @@ pub(crate) fn validate_report_output(options: &ReportOutput<'_>) -> Result<()> {
 }
 
 /// Validate flags whose meaning exists only in the text presentation.
-fn validate_presentation_options(
-    format: Format,
-    show_suppressed: bool,
-    show_siblings: bool,
-    show_near_misses: bool,
-) -> Result<()> {
-    if show_suppressed && format != Format::Text {
-        usage_bail!(
-            "--show-suppressed applies only to text reports; JSON and SARIF always include suppressed groups"
-        );
+fn validate_presentation_options(options: &ReportOutput<'_>) -> Result<()> {
+    if options.format == Format::Text {
+        return Ok(());
     }
-    if show_siblings && format != Format::Text {
+    let text_only = [
+        (
+            options.show_suppressed,
+            "--show-suppressed",
+            "suppressed groups",
+        ),
+        (options.show_siblings, "--show-siblings", "sibling data"),
+        (
+            options.show_near_misses,
+            "--show-near-misses",
+            "near-miss data",
+        ),
+        (
+            options.min_identifier_jaccard.is_some(),
+            "--min-identifier-jaccard",
+            "every group",
+        ),
+    ];
+    if let Some((_, flag, included)) = text_only.iter().find(|(set, _, _)| *set) {
         usage_bail!(
-            "--show-siblings applies only to text reports; JSON and SARIF always include sibling data"
-        );
-    }
-    if show_near_misses && format != Format::Text {
-        usage_bail!(
-            "--show-near-misses applies only to text reports; JSON and SARIF always include near-miss data"
+            "{flag} applies only to text reports; JSON and SARIF always include {included}"
         );
     }
     Ok(())

@@ -9,7 +9,7 @@ use crate::discovery::BuildVariant;
 use crate::features::FileFeatures;
 use crate::grouping::{GroupingSet, SimilarityEdge};
 use crate::ir::SyntaxIrFile;
-use crate::stable_id::FragmentFingerprint;
+use crate::stable_id::{CloneGroupFingerprint, FragmentFingerprint};
 use crate::{candidate, control_flow, near_match, verify};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -265,6 +265,20 @@ pub(super) fn unrepresented_pairs(
         // pairwise evidence.
         entry.weakest = entry.weakest.weaker(crossing);
     }
+    // A pair is a group of two contents and is named as one, so an entry over
+    // the content set a group already holds restates that group's relation
+    // under its id: it is described, not a second finding.
+    let group_ids: BTreeSet<CloneGroupFingerprint> = groups
+        .groups
+        .iter()
+        .map(|group| group_fingerprint(group.clone_type, &group.members, units, variant))
+        .collect();
+    for ((_, _, class), entry) in &mut folded {
+        let members: Vec<usize> = entry.members.iter().copied().collect();
+        if group_ids.contains(&group_fingerprint(*class, &members, units, variant)) {
+            entry.described = true;
+        }
+    }
     // Counted in verified pairs, not in the entries they folded into, because
     // that is what the funnel row it lands in is measured in: an entry stands
     // for every crossing of its two contents, and a coarser fold that made two
@@ -289,17 +303,10 @@ pub(super) fn unrepresented_pairs(
                 .copied()
                 .min_by_key(|&member| units[member].content)
                 .unwrap_or(members[0]);
-            // The id is anchored in its own identity domain, so a rename that
-            // flips the raw order above cannot move it.
-            let anchor = members
-                .iter()
-                .copied()
-                .min_by_key(|&member| (units[member].group_content(class), units[member].content))
-                .unwrap_or(canonical);
             let boilerplate = dominant_boilerplate_members(&members, units);
             let width_family = written_once_per_width_members(canonical, &members, units, files);
             VerifiedPair {
-                fingerprint: group_fingerprint(class, anchor, &members, units, variant),
+                fingerprint: group_fingerprint(class, &members, units, variant),
                 members,
                 canonical,
                 similarity: entry.weakest.similarity,

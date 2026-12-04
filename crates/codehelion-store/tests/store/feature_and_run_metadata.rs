@@ -441,8 +441,8 @@ fn a_valid_wal_schema_is_opened_and_its_uncheckpointed_data_survives() {
         .unwrap();
     writer
         .execute_batch(
-            "CREATE TABLE wal_sentinel (value TEXT NOT NULL);
-             INSERT INTO wal_sentinel (value) VALUES ('preserved');",
+            "INSERT INTO suppression (scope, pattern, active)
+             VALUES ('path_glob', 'preserved', 0);",
         )
         .unwrap();
 
@@ -450,7 +450,7 @@ fn a_valid_wal_schema_is_opened_and_its_uncheckpointed_data_survives() {
     drop(store);
     let reader = rusqlite::Connection::open(&path).unwrap();
     let value: String = reader
-        .query_row("SELECT value FROM wal_sentinel", [], |row| row.get(0))
+        .query_row("SELECT pattern FROM suppression", [], |row| row.get(0))
         .unwrap();
     assert_eq!(value, "preserved");
     drop(writer);

@@ -21,6 +21,8 @@ codehelion artifact compare before/binary after/binary
 
 ELF の retained size とデッドコードの候補は、直接の呼び出しに加えて、関数の外へ出るジャンプ（末尾呼び出し）と、アドレスが取られている関数をたどります。後者は呼び出し辺が届かなくても実行されるためです。レジスタやメモリスロット経由のジャンプや呼び出しは、リーダーが名指しできない呼び出し先に届くので、それが現れる場合のデッドコード一覧は証明ではなく候補の一覧です。
 
+PE シグネチャを持たず `MZ` ヘッダだけで始まるファイルは PE/COFF として扱いません。壊れたイメージではなく、フォーマットが違うものとして報告します。
+
 フォーマットごとの能力表は、各バックエンドが自ら返す定義から生成されており、`crates/codehelion-artifact/FORMAT_SUPPORT.md` にあります。
 
 ### WebAssembly のソース対応はシンボル単位まで
@@ -35,7 +37,7 @@ ELF・Mach-O・PE/COFF は DWARF、identity の一致する dSYM、一致する 
 codehelion artifact analyze path/to/binary --debug-file companion
 ```
 
-これは source scan なしでも使えます。source-artifact correlation を要求する場合にだけ `--source-run` と `--build-variant` を追加してください。
+これは source scan なしでも使えます。source-artifact correlation を要求する場合にだけ `--source-run` と `--build-variant` を追加してください。このデータベースが記録していないスキャン run を `--source-run` で指定すると、`analyze` でも `compare` でも `scan run N was not found in this database` として拒否されます。
 
 ## build variant
 
@@ -240,9 +242,11 @@ duplicate group changes:
 
 `artifact analyze` と `artifact compare` は既定で 512 MiB を超える入力を拒否し、parse・相関・永続化・render を別プロセスの worker で行い、全体に 30 秒の期限を適用します。worker が別プロセスであるため、壊れた入力によってパーサが進まなくなっても期限は有効で、timeout の診断は停止した段階を名指しします。
 
-- `--max-bytes` と `--timeout-seconds` が入力サイズと時間の上限を調整します。入力の上限は、DWARF と PDB のデバッグ情報がフレームや行レコードへ展開される範囲も制限します。
+- `--max-bytes` と `--timeout-seconds` が入力サイズと時間の上限を調整します。入力の上限は、DWARF と PDB のデバッグ情報がフレームや行レコードへ展開される範囲に加え、デバッグ情報から導出されるあらゆる構造と、展開された DWARF も、`--untrusted` のときだけでなくどの実行でも制限します。
 - `--max-memory-bytes <bytes>` は Linux で worker の仮想メモリ上限を強制します。ほかの OS ではこのオプションを黙って無視せず、エラーとして返します。
-- `--untrusted` はこの 3 つをまとめて締めるため Linux 限定です。ほかの OS では、強制できないメモリ上限のまま素性の分からない成果物を読む代わりにエラーで停止します。
+- `--untrusted` はこの 3 つをまとめて締めるため Linux 限定です。ほかの OS では、強制できないメモリ上限のまま素性の分からない成果物を読む代わりにエラーで停止します。これを付けた `artifact compare` の text と CSV は、ほかの 3 つの上限と並べて、デバッグ情報由来の構造の上限も述べます。
+
+`artifact compare` の text と CSV は、それぞれの側のサイズ分類を `before size assumption` と `after size assumption` として述べます。
 
 `artifact report` と `artifact calibration` はローカルデータベースにあるものを読み直すだけで、worker を挟まずプロセス内で動くため、これらのオプションは対象外です。`artifact report` 用に保存する versioned IR には別途 64 MiB の上限があります。IR には code と data の生のバイトが含まれるため、入力上限を大きく下回るバイナリでもこれを超えることがあります。その場合 `artifact analyze` は analysis id なしでレポートを出力し、分析を保存しなかった旨を警告し、データベースにはレコードを書きません。
 

@@ -45,7 +45,8 @@ Reads a tree and records the run. The main controls:
 - `--no-ignore` also reads ignored files, and `--follow-links` follows symbolic
   links, which are otherwise excluded and counted by type.
   `--compile-commands <path>` names the compilation database to read instead of
-  the one discovery would pick.
+  the one discovery would pick; it applies only to `--mode semantic` and is
+  refused in any other mode.
 - `--baseline <file>` compares with accepted findings, and `--baseline-mode`
   chooses whether the frozen groups are hidden or marked. `--show-suppressed`,
   `--show-siblings` and `--show-near-misses` expand text output; JSON and SARIF
@@ -66,7 +67,8 @@ Reads a tree and records the run. The main controls:
   on the active code page.
 - `--sort <axis>` orders the report, JSON `groups` and SARIF `results` included,
   with groups that a suppression policy ranked down last;
-  `--min-identifier-jaccard <value>` filters the text listing. See [Reading a report](reading-a-report.md#ordering).
+  `--min-identifier-jaccard <value>` filters the text listing and is refused with
+  `--format json` or `--format sarif`. See [Reading a report](reading-a-report.md#ordering).
 - `--include-vendored` reports duplication inside vendored trees, and
   `--include-trivial` restores predicate families to their measured priority in
   Structural and Semantic mode.
@@ -108,7 +110,7 @@ notes that.
 ## `explain`
 
 Shows one group or one occurrence from the local database, by stable id or an
-unambiguous prefix. `--format json` prints it as data.
+unambiguous prefix of at least 8 hex digits (a shorter one is refused). `--format json` prints it as data.
 
 ## `baseline`
 
@@ -206,7 +208,7 @@ Compares one change against the ledger. By default it reads the working tree
 against `HEAD`; `--since <rev>` reads that revision to `HEAD` instead.
 `--paths <p>...` is the lookup to run before editing: it names the seam each path
 belongs to and the members that would have to move with it, reading the ledger
-alone and never opening git.
+alone and never opening git. Relative paths are read against `--path`.
 
 `--deny-asymmetric` returns exit code 3 when a change touched some of a seam's
 members and not the others. Without it, `guard` reports and returns 0. There is

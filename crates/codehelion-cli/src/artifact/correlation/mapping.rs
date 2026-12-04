@@ -312,6 +312,7 @@ pub(in crate::artifact) fn enrich_source_map_evidence(
         )
     });
     let mut ledger = MappingLedger::from_rows(std::mem::take(&mut rows.mappings));
+    let mut mapped_symbols: BTreeSet<[u8; 16]> = BTreeSet::new();
     for symbol in &artifact.symbols {
         let end = symbol.offset.saturating_add(symbol.size);
         let mut mapped = false;
@@ -359,11 +360,11 @@ pub(in crate::artifact) fn enrich_source_map_evidence(
             }
         }
         if mapped {
-            rows.unmapped_symbols.retain(|unmapped| {
-                unmapped.artifact_symbol_fingerprint != symbol.fingerprint.as_bytes()
-            });
+            mapped_symbols.insert(symbol.fingerprint.as_bytes());
         }
     }
+    rows.unmapped_symbols
+        .retain(|unmapped| !mapped_symbols.contains(&unmapped.artifact_symbol_fingerprint));
     rows.mappings = ledger.into_rows();
 }
 
@@ -528,6 +529,7 @@ pub(in crate::artifact) fn enrich_linker_map_evidence(
         }
     }
     let mut ledger = MappingLedger::from_rows(std::mem::take(&mut rows.mappings));
+    let mut mapped_symbols: BTreeSet<[u8; 16]> = BTreeSet::new();
     for symbol in &artifact.symbols {
         let Some(symbol_name) = symbol.name.as_deref().and_then(canonical_symbol_name) else {
             continue;
@@ -603,10 +605,10 @@ pub(in crate::artifact) fn enrich_linker_map_evidence(
                 build_variant_fingerprint: artifact_variant,
             });
         }
-        rows.unmapped_symbols.retain(|unmapped| {
-            unmapped.artifact_symbol_fingerprint != symbol.fingerprint.as_bytes()
-        });
+        mapped_symbols.insert(symbol.fingerprint.as_bytes());
     }
+    rows.unmapped_symbols
+        .retain(|unmapped| !mapped_symbols.contains(&unmapped.artifact_symbol_fingerprint));
     rows.mappings = ledger.into_rows();
 }
 

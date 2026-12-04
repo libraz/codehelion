@@ -79,6 +79,12 @@ pub struct BaselineArgs {
     /// Local database path, overriding the configured location.
     #[arg(long)]
     pub db: Option<PathBuf>,
+    /// Treat the selected repository and its configuration as untrusted.
+    ///
+    /// Resolves the database an `--untrusted` scan of the same path recorded
+    /// into: a configured database path must remain inside `--path`.
+    #[arg(long)]
+    pub untrusted: bool,
 }
 
 /// Arguments for `baseline create`.

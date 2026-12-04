@@ -20,7 +20,7 @@ use codehelion_core::frontend::{Frontend, LexedFile};
 /// stream or unit boundaries for unchanged input, so that streams produced
 /// under rules that may disagree are never merged on the strength of an equal
 /// hash.
-pub const FRONTEND_VERSION: &str = "rust-lexer-v2";
+pub const FRONTEND_VERSION: &str = "rust-lexer-v3";
 
 /// The Rust Fast-mode frontend.
 #[derive(Debug, Clone, Copy, Default)]

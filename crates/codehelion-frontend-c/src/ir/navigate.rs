@@ -8,8 +8,74 @@
 use codehelion_core::ir::ByteRange;
 use tree_sitter::Node;
 
-use super::generics::is_default_value_child;
 use super::signature::real_parameter_nodes;
+
+/// The ancestors of the node a cursor walk is at, kept by the walk itself.
+///
+/// `Node::parent` costs a descent from the tree root, so asking it for every
+/// ancestor of every leaf is quadratic in depth per leaf. A walk that already
+/// visits nodes top-down pushes and pops them instead.
+pub(super) struct Lineage<'t> {
+    /// Outermost first; the last entry is the walked node's parent.
+    ancestors: Vec<Node<'t>>,
+    /// The walked node's previous sibling.
+    previous: Option<Node<'t>>,
+}
+
+impl<'t> Lineage<'t> {
+    /// The lineage of `root`, found once by climbing from it.
+    pub(super) fn of(root: Node<'t>) -> Self {
+        let mut ancestors = Vec::new();
+        let mut current = root.parent();
+        while let Some(node) = current {
+            ancestors.push(node);
+            current = node.parent();
+        }
+        ancestors.reverse();
+        Self {
+            ancestors,
+            previous: root.prev_sibling(),
+        }
+    }
+
+    /// The walk entered the children of `parent`.
+    pub(super) fn descend(&mut self, parent: Node<'t>) {
+        self.ancestors.push(parent);
+        self.previous = None;
+    }
+
+    /// The walk moved from `from` to its next sibling.
+    pub(super) const fn advance(&mut self, from: Node<'t>) {
+        self.previous = Some(from);
+    }
+
+    /// The walk left a node's children for the node itself.
+    pub(super) fn ascend(&mut self) {
+        self.previous = self.ancestors.pop();
+    }
+
+    pub(super) fn parent(&self) -> Option<Node<'t>> {
+        self.ancestors.last().copied()
+    }
+
+    pub(super) const fn previous_sibling(&self) -> Option<Node<'t>> {
+        self.previous
+    }
+
+    /// The ancestors, innermost first.
+    pub(super) fn outward(&self) -> impl Iterator<Item = Node<'t>> + '_ {
+        self.ancestors.iter().rev().copied()
+    }
+}
+
+/// Whether `child` is the `default_value` child of its parent, given that
+/// parent's `default_value` field. Reading the field once per parent keeps a
+/// loop over a wide parent linear.
+pub(super) fn is_default_child(default: Option<Node<'_>>, child: Node<'_>) -> bool {
+    default.is_some_and(|default| {
+        default.start_byte() == child.start_byte() && default.end_byte() == child.end_byte()
+    })
+}
 
 pub(super) fn contains_kind(node: Node<'_>, wanted: &str) -> bool {
     let mut pending = vec![node];
@@ -17,11 +83,12 @@ pub(super) fn contains_kind(node: Node<'_>, wanted: &str) -> bool {
         if current.kind() == wanted {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut cursor = current.walk();
         pending.extend(
             current
                 .named_children(&mut cursor)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -36,11 +103,12 @@ pub(super) fn contains_header_kind(node: Node<'_>, wanted: &str) -> bool {
         if current.kind() == wanted {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut cursor = current.walk();
         pending.extend(
             current
                 .named_children(&mut cursor)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
     }
     false
@@ -55,15 +123,16 @@ pub(super) fn contains_variadic_marker(node: Node<'_>) -> bool {
         if current.kind() == "variadic_parameter_declaration" {
             return true;
         }
+        let default = current.child_by_field_name("default_value");
         let mut cursor = current.walk();
         pending.extend(
             current
                 .named_children(&mut cursor)
-                .filter(|child| !is_default_value_child(current, *child)),
+                .filter(|child| !is_default_child(default, *child)),
         );
         let mut children = current.walk();
         if current.children(&mut children).any(|child| {
-            !is_default_value_child(current, child) && !child.is_named() && child.kind() == "..."
+            !is_default_child(default, child) && !child.is_named() && child.kind() == "..."
         }) {
             return true;
         }
@@ -107,8 +176,8 @@ pub(super) fn declarator_leaf(mut node: Node<'_>) -> Option<Node<'_>> {
     }
 }
 
-pub(super) fn is_call_callee(node: Node<'_>) -> bool {
-    let Some(function) = nearest_call_function(node) else {
+pub(super) fn is_call_callee<'t>(node: Node<'t>, lineage: &Lineage<'t>) -> bool {
+    let Some(function) = nearest_call_function(node, lineage) else {
         return false;
     };
     if !node_contains(function, node) {
@@ -119,7 +188,7 @@ pub(super) fn is_call_callee(node: Node<'_>) -> bool {
     // spelling (`decltype(value)::ready()`) or a template function's argument
     // (`check<typename decltype(value)::type>()`).  The outer call's function
     // subtree must not reclassify that inner operand as a callee name.
-    if path_contains_kind_until(node, function, "decltype") {
+    if path_contains_kind_until(node, function, "decltype", lineage) {
         return false;
     }
     if function.kind() == "qualified_identifier"
@@ -137,9 +206,13 @@ pub(super) fn is_call_callee(node: Node<'_>) -> bool {
     true
 }
 
-fn path_contains_kind_until(node: Node<'_>, ancestor: Node<'_>, wanted: &str) -> bool {
-    let mut current = node;
-    loop {
+fn path_contains_kind_until<'t>(
+    node: Node<'t>,
+    ancestor: Node<'_>,
+    wanted: &str,
+    lineage: &Lineage<'t>,
+) -> bool {
+    for current in std::iter::once(node).chain(lineage.outward()) {
         if current.kind() == wanted {
             return true;
         }
@@ -148,15 +221,12 @@ fn path_contains_kind_until(node: Node<'_>, ancestor: Node<'_>, wanted: &str) ->
         {
             return false;
         }
-        let Some(parent) = current.parent() else {
-            return false;
-        };
-        current = parent;
     }
+    false
 }
 
-pub(super) fn is_direct_parameter_callee(node: Node<'_>) -> bool {
-    let Some(function) = nearest_call_function(node) else {
+pub(super) fn is_direct_parameter_callee<'t>(node: Node<'t>, lineage: &Lineage<'t>) -> bool {
+    let Some(function) = nearest_call_function(node, lineage) else {
         return false;
     };
     if !node_contains(function, node) {
@@ -169,10 +239,10 @@ pub(super) fn is_direct_parameter_callee(node: Node<'_>) -> bool {
     // exception: their identifier leaves are names of the member/namespace,
     // not references to the parameter.
     let mut path = node;
-    while path.start_byte() != function.start_byte() || path.end_byte() != function.end_byte() {
-        let Some(parent) = path.parent() else {
-            return false;
-        };
+    for parent in lineage.outward() {
+        if path.start_byte() == function.start_byte() && path.end_byte() == function.end_byte() {
+            return true;
+        }
         if !node_contains(function, parent) {
             return false;
         }
@@ -186,12 +256,11 @@ pub(super) fn is_direct_parameter_callee(node: Node<'_>) -> bool {
         }
         path = parent;
     }
-    true
+    path.start_byte() == function.start_byte() && path.end_byte() == function.end_byte()
 }
 
-fn nearest_call_function(node: Node<'_>) -> Option<Node<'_>> {
-    let mut ancestor = node.parent();
-    while let Some(current) = ancestor {
+fn nearest_call_function<'t>(node: Node<'t>, lineage: &Lineage<'t>) -> Option<Node<'t>> {
+    for current in lineage.outward() {
         if current.kind() == "call_expression" {
             let function = current.child_by_field_name("function")?;
             // Once the nearest call sees this identifier in its argument
@@ -200,7 +269,6 @@ fn nearest_call_function(node: Node<'_>) -> Option<Node<'_>> {
             // an argument, never the outer callable, so stop here.
             return node_contains(function, node).then_some(function);
         }
-        ancestor = current.parent();
     }
     None
 }
@@ -210,18 +278,16 @@ fn nearest_call_function(node: Node<'_>) -> Option<Node<'_>> {
 /// normalized with the outer function parameter map without resolving C++
 /// lexical scopes, so the containing signature is rejected conservatively.
 pub(super) fn is_shadowed_by_requires_binding(
-    node: Node<'_>,
+    lineage: &Lineage<'_>,
     name: &str,
     source: &str,
 ) -> Result<bool, ()> {
-    let mut ancestor = node.parent();
-    while let Some(current) = ancestor {
+    for current in lineage.outward() {
         if current.kind() == "requires_expression" {
             let Some(parameters) = current.child_by_field_name("parameters") else {
                 if contains_kind(current, "parameter_declaration") {
                     return Err(());
                 }
-                ancestor = current.parent();
                 continue;
             };
             for parameter in real_parameter_nodes(parameters) {
@@ -244,7 +310,6 @@ pub(super) fn is_shadowed_by_requires_binding(
                 }
             }
         }
-        ancestor = current.parent();
     }
     Ok(false)
 }

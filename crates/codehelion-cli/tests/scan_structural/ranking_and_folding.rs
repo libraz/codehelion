@@ -521,11 +521,7 @@ fn nested_cuts_of_one_duplication_are_folded_into_the_longest_and_counted() {
     std::fs::create_dir_all(root.join(".git")).unwrap();
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/left.rs"), NESTED_LEFT_RS).unwrap();
-    std::fs::write(
-        root.join("src/right.rs"),
-        NESTED_LEFT_RS.replace("mappings_left", "mappings_right"),
-    )
-    .unwrap();
+    std::fs::write(root.join("src/right.rs"), NESTED_LEFT_RS).unwrap();
 
     let value = scan_json(root);
 
@@ -547,6 +543,46 @@ fn nested_cuts_of_one_duplication_are_folded_into_the_longest_and_counted() {
     // The two that went are accounted for where everything covered by a
     // longer finding is accounted for.
     assert_eq!(value["summary"]["groups"]["subsumed_runs"], 2);
+}
+
+#[test]
+fn a_verbatim_closure_inside_a_renamed_copy_stays_beside_it() {
+    // Renaming the copied routine makes the routine a Type-2 copy, while both
+    // closures inside it are still verbatim. A stricter claim is not folded
+    // into a looser one, and only the routine declares the closures, so both
+    // stay beside it.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/left.rs"), NESTED_LEFT_RS).unwrap();
+    std::fs::write(
+        root.join("src/right.rs"),
+        NESTED_LEFT_RS.replace("mappings_left", "mappings_right"),
+    )
+    .unwrap();
+
+    let value = scan_json(root);
+
+    let mut shapes: Vec<(&str, u64)> = value["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            let member = &group["members"][0];
+            (
+                group["clone_type"].as_str().unwrap(),
+                member["end_line"].as_u64().unwrap() - member["start_line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    shapes.sort_unstable();
+    assert_eq!(
+        shapes,
+        vec![("type-1", 4), ("type-1", 7), ("type-2", 14)],
+        "{value:#}"
+    );
+    assert_eq!(value["summary"]["groups"]["subsumed_runs"], 0);
 }
 
 /// Every group `report` lists, beside what `explain` prints for it: a lookup of

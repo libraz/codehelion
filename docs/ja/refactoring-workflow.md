@@ -45,7 +45,7 @@ seams: frontend-c-cpp 12 asymmetric changes, 7 breaches (last 6e014d86), 1,553 f
 編集した後ではなく編集する前に、
 
 ```sh
-codehelion guard --paths crates/codehelion-frontend-c/src/lex.rs
+codehelion guard --paths crates/codehelion-frontend-c/src/lexer.rs
 ```
 
 を走らせると、目の前のファイルと一緒に動かす必要のあるメンバーが分かります。

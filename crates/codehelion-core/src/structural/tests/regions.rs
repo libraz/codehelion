@@ -527,7 +527,7 @@ fn a_cover_lookup_reads_the_covers_not_every_earlier_occurrence() {
 
     let mut visited = 0;
     let far = occurrence(0, count * 10 + 100, count * 10 + 200);
-    assert!(index.covering(&far, &mut visited).is_empty());
+    assert!(index.covering(far.file, far.range, &mut visited).is_empty());
     assert!(visited <= 2, "nothing reaches the query: {visited}");
 
     // One wide cover among them is found, at logarithmic cost.
@@ -541,7 +541,7 @@ fn a_cover_lookup_reads_the_covers_not_every_earlier_occurrence() {
     let inner = occurrence(0, 20_000, 20_010);
     assert_eq!(
         index
-            .covering(&inner, &mut visited)
+            .covering(inner.file, inner.range, &mut visited)
             .into_iter()
             .collect::<Vec<_>>(),
         vec![count]
@@ -557,6 +557,41 @@ fn a_cover_lookup_ignores_occurrences_not_yet_inserted() {
     ];
     let mut index = crate::structural::regions::RegionCoverageIndex::new(&regions);
     index.insert(1, &regions[1]);
-    let found = index.covering(&occurrence(0, 10, 20), &mut 0);
+    let query = occurrence(0, 10, 20);
+    let found = index.covering(query.file, query.range, &mut 0);
     assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![1]);
+}
+
+#[test]
+fn back_to_back_tiles_give_the_same_outcome_however_many_there_are() {
+    // A block holding one four-statement run two, three or four times over is
+    // that run's period, whatever the count: no region names two of its tiles.
+    for count in 2..=4usize {
+        let tiles: Vec<(usize, u32)> = (0..count)
+            .map(|tile| (0, u32::try_from(tile * 4).expect("a small offset")))
+            .collect();
+        let mut dropped = Dropped::default();
+        let (regions, _) = fold_by_content(vec![confirmed(1, 4, &tiles)], &mut dropped);
+        let kept: usize = regions.iter().map(|region| region.occurrences.len()).sum();
+        assert!(
+            kept <= 1,
+            "{count} tiles must not survive as a duplication: {regions:?}"
+        );
+        assert_eq!(dropped.adjoining, count - 1);
+    }
+
+    // A copy in another file is a second site; the tiles still collapse to
+    // the first, never keeping a non-adjacent one.
+    let mut dropped = Dropped::default();
+    let (regions, _) = fold_by_content(
+        vec![confirmed(1, 4, &[(0, 0), (0, 4), (0, 8), (1, 0)])],
+        &mut dropped,
+    );
+    assert_eq!(regions.len(), 1);
+    let places: Vec<(usize, usize)> = regions[0]
+        .occurrences
+        .iter()
+        .map(|occurrence| (occurrence.file, occurrence.range.start))
+        .collect();
+    assert_eq!(places, vec![(0, 0), (1, 0)]);
 }

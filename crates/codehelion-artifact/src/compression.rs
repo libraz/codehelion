@@ -67,6 +67,16 @@ const GZIP_LEVEL: u32 = 9;
 const BROTLI_QUALITY: i32 = 11;
 const BROTLI_WINDOW: i32 = 22;
 
+/// The encoder settings of `algorithm`, spelled from the constants it runs with.
+fn parameters_label(algorithm: CompressionAlgorithm) -> String {
+    match algorithm {
+        CompressionAlgorithm::Gzip => format!("level {GZIP_LEVEL}"),
+        CompressionAlgorithm::Brotli => {
+            format!("quality {BROTLI_QUALITY}, window {BROTLI_WINDOW}")
+        }
+    }
+}
+
 /// A `Write` sink that only counts the bytes it is given.
 #[derive(Default)]
 struct CountingSink {
@@ -121,20 +131,20 @@ pub fn compressed_sizes(
         .into_iter()
         .map(|algorithm| {
             let fail = |source| CompressionError { algorithm, source };
-            let (parameters, encoder, length) = match algorithm {
+            let (encoder, length) = match algorithm {
                 CompressionAlgorithm::Gzip => {
                     let sink = gzip_into(bytes, CountingSink::default()).map_err(fail)?;
-                    ("level 9", "flate2 (miniz_oxide)", sink.bytes)
+                    ("flate2 (miniz_oxide)", sink.bytes)
                 }
                 CompressionAlgorithm::Brotli => {
                     let mut sink = CountingSink::default();
                     brotli_into(bytes, &mut sink).map_err(fail)?;
-                    ("quality 11, window 22", "brotli (rust)", sink.bytes)
+                    ("brotli (rust)", sink.bytes)
                 }
             };
             Ok(CompressedSize {
                 algorithm,
-                parameters: parameters.to_owned(),
+                parameters: parameters_label(algorithm),
                 encoder: encoder.to_owned(),
                 bytes: length,
             })
@@ -262,6 +272,12 @@ mod tests {
         assert_eq!(
             (sizes[1].parameters.as_str(), sizes[1].encoder.as_str()),
             ("quality 11, window 22", "brotli (rust)")
+        );
+        // The label follows the constants the encoders run with.
+        assert_eq!(sizes[0].parameters, format!("level {GZIP_LEVEL}"));
+        assert_eq!(
+            sizes[1].parameters,
+            format!("quality {BROTLI_QUALITY}, window {BROTLI_WINDOW}")
         );
     }
 }

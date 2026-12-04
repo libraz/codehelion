@@ -70,27 +70,19 @@ pub(super) fn untrusted_ceilings(
     })
 }
 
-#[allow(clippy::too_many_arguments)] // one parse request; the callers pass each knob they hold
 pub(super) fn inspect(
     path: &std::path::Path,
     max_bytes: u64,
     required_format: Option<ArtifactInputFormat>,
     debug_file: Option<&std::path::Path>,
     architecture: Option<&str>,
-    untrusted: bool,
     compression: &[CompressionAlgorithm],
     compression_stage: &str,
 ) -> Result<ArtifactIr> {
-    // An operator who capped how many bytes an untrusted artifact may be read
-    // from has already capped the structures those bytes expand into: each one
-    // takes at least a byte of debug information to describe. Applying that
-    // same ceiling here is what carries the instruction through to them,
-    // instead of leaving one bound nobody set.
-    let budget = if untrusted {
-        DwarfBudget::default().bounded_by(max_bytes)
-    } else {
-        DwarfBudget::default()
-    };
+    // A ceiling on the bytes an artifact may be read from is a ceiling on the
+    // structures those bytes expand into: each takes at least a byte of debug
+    // information to describe. It applies on every run, not only `--untrusted`.
+    let budget = DwarfBudget::within(max_bytes);
     let bytes = read_artifact_input(path, max_bytes, "artifact")?;
     let (debug_companion, automatically_discovered) = match debug_file {
         Some(path) => (
@@ -209,9 +201,13 @@ pub(super) fn resolve_wasm_source_maps(
     if artifact.format != BinaryFormat::Wasm {
         return Vec::new();
     }
+    // A module can repeat one reference in any number of custom sections, so
+    // each distinct URI is read and decoded once.
+    let mut seen = BTreeSet::new();
     artifact
         .source_mappings
         .iter()
+        .filter(|mapping| seen.insert(mapping.uri.as_str()))
         .map(|mapping| resolve_wasm_source_map(artifact_path, &mapping.uri, max_bytes))
         .collect()
 }
@@ -348,7 +344,7 @@ pub(super) fn parse_input_format(
         required_format,
         debug_companion,
         architecture,
-        DwarfBudget::default(),
+        DwarfBudget::within(u64::MAX),
     )
 }
 
@@ -398,5 +394,37 @@ pub(super) fn parse(
                 .parse_within(bytes, budget)
                 .map_err(Into::into)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_reference_repeated_by_the_artifact_is_resolved_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let artifact_path = directory.path().join("module.wasm");
+        fs::write(&artifact_path, b"\0asm\x01\0\0\0").unwrap();
+        fs::write(
+            directory.path().join("module.wasm.map"),
+            br#"{"version":3,"sources":["src/lib.rs"],"names":[],"mappings":"YAIA"}"#,
+        )
+        .unwrap();
+        let mut artifact = ArtifactIr::empty(BinaryFormat::Wasm, b"fixture");
+        for _ in 0..1000 {
+            artifact
+                .source_mappings
+                .push(codehelion_artifact::ArtifactSourceMapping {
+                    uri: "module.wasm.map".to_owned(),
+                });
+        }
+
+        let maps = resolve_wasm_source_maps(&artifact_path, &artifact, 1024);
+
+        assert_eq!(maps.len(), 1);
+        assert_eq!(source_map_locations(&maps).len(), 1);
     }
 }

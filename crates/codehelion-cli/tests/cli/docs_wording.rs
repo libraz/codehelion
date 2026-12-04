@@ -1197,7 +1197,7 @@ fn accuracy_is_presented_ranking_first() {
             );
         }
         assert!(
-            document.contains("0.5920"),
+            document.contains("0.6154"),
             "{named} states the ranking figures, so it must state the aggregate too"
         );
     }

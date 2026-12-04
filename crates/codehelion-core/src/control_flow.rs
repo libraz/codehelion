@@ -41,9 +41,10 @@
 //! As in [`crate::candidate`], the budget stops between posting lists and never
 //! inside one: a list compared only in part reaches grouping as a family whose
 //! members disagree, and comes back out as the stray pairs the ceiling allowed
-//! rather than as the one group it is. What a list costs is counted after the
-//! length-ratio gate, so a list of widely differing sizes is charged for the
-//! few pairs it really contributes.
+//! rather than as the one group it is. A list is charged up front, before the
+//! length-ratio gate, as the closed-form count `n(n-1)/2` of its pairs: that
+//! bounds the work before the quadratic gate loop runs, so a list of widely
+//! differing sizes costs its full pair count even when the gate keeps few.
 //!
 //! Output is a pure function of the input: the index is ordered, pairing is
 //! deterministic, and the emitted pairs are sorted.
@@ -128,8 +129,8 @@ pub struct ControlFlowStats {
     pub candidate_pairs: usize,
     /// Whether the pair budget ran out before all posting lists were paired.
     pub budget_exhausted: bool,
-    /// Candidate pairs in lists the pair budget refused after their
-    /// length-ratio gate was evaluated.
+    /// Pairs in the lists the pair budget refused, counted as each list's
+    /// closed-form `n(n-1)/2` before any length-ratio gate.
     pub budget_dropped: usize,
 }
 

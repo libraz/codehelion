@@ -90,6 +90,81 @@ pub(super) fn confirm_regions(
     (regions, dropped)
 }
 
+/// Confirm the seed matches no confirmed run accounts for, and add the ones that
+/// hold to `confirmed`.
+///
+/// A candidate run is built on summaries, so it can fail confirmation while
+/// seeds inside it hold: it grew onto a statement whose head only looks alike,
+/// or it absorbed an inner run and then disagreed outside it. The seeds are
+/// exact candidates in their own right, and [`grow_runs`] joins the ones that
+/// hold back into the longest run that does. A seed inside a confirmed run on
+/// every side is what that run already reports, so it is not confirmed again.
+///
+/// Seeds that fail are not counted: the run they came from was counted already.
+pub(super) fn confirm_fallback(
+    fallback: &[SharedRegion],
+    confirmed: &mut Vec<Confirmed>,
+    files: &[SyntaxIrFile],
+    index: &UnitIndex,
+    variant: &BuildVariant,
+    literals: LiteralNorm,
+) {
+    let regions: Vec<StructuralRegion> =
+        confirmed.iter().map(|entry| entry.region.clone()).collect();
+    let mut coverage = RegionCoverageIndex::new(&regions);
+    for (slot, region) in regions.iter().enumerate() {
+        coverage.insert(slot, region);
+    }
+    let open: Vec<SharedRegion> = fallback
+        .iter()
+        .filter(|candidate| {
+            let places: Vec<(usize, ByteRange)> = candidate
+                .occurrences
+                .iter()
+                .map(|side| (side.file, side.range))
+                .collect();
+            !coverage
+                .candidates(&places)
+                .into_iter()
+                .any(|outer| covers_places(&regions[outer], &places))
+        })
+        .cloned()
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let (held, _) = confirm_regions(&open, files, index, variant, literals);
+    // A seed set can confirm to a run already held, by way of an occurrence
+    // the confirmed run had set aside; that run is not added twice.
+    let mut known: BTreeMap<CloneGroupFingerprint, Vec<usize>> = BTreeMap::new();
+    for (slot, entry) in confirmed.iter().enumerate() {
+        known
+            .entry(entry.region.fingerprint)
+            .or_default()
+            .push(slot);
+    }
+    for entry in held {
+        let slots = known.entry(entry.region.fingerprint).or_default();
+        if slots
+            .iter()
+            .any(|&slot| confirmed[slot].region.occurrences == entry.region.occurrences)
+        {
+            continue;
+        }
+        slots.push(confirmed.len());
+        confirmed.push(entry);
+    }
+}
+
+/// Whether every place lies inside one of `outer`'s occurrences.
+fn covers_places(outer: &StructuralRegion, places: &[(usize, ByteRange)]) -> bool {
+    places.iter().all(|&(file, range)| {
+        outer.occurrences.iter().any(|cover| {
+            cover.file == file && cover.range.start <= range.start && range.end <= cover.range.end
+        })
+    })
+}
+
 /// What confirmation set aside, by reason.
 ///
 /// Kept apart rather than summed because the three say different things about
@@ -134,7 +209,9 @@ pub(super) struct Dropped {
 /// Occurrences that merely continue one another are the same case seen from
 /// one step further along: a run whose every window matches the next tiles its
 /// block instead of overlapping inside it. Neither describes two sites, so
-/// neither survives — see [`maximal::adjoins`].
+/// neither survives — see [`maximal::adjoins`]. Adjacency is tested against
+/// every earlier occurrence, set aside or not, so a chain of tiles collapses
+/// to its first whatever its length rather than keeping every other tile.
 ///
 /// A class left with one occurrence is not a duplication and is dropped by the
 /// caller. `class` must be in occurrence order, which makes the survivor of an
@@ -144,21 +221,19 @@ fn distinct(
     dropped: &mut Dropped,
 ) -> Vec<(RegionOccurrence, RegionSide)> {
     let mut kept: Vec<(RegionOccurrence, RegionSide)> = Vec::with_capacity(class.len());
+    let mut seen: Vec<RegionSide> = Vec::with_capacity(class.len());
     for entry in class {
+        let side = entry.1;
         if kept.iter().any(|(_, other)| {
-            other.file == entry.1.file && maximal::intersects(other.range, entry.1.range)
+            other.file == side.file && maximal::intersects(other.range, side.range)
         }) {
             dropped.overlapping += 1;
-            continue;
-        }
-        if kept
-            .iter()
-            .any(|(_, other)| maximal::adjoins(other, &entry.1))
-        {
+        } else if seen.iter().any(|other| maximal::adjoins(other, &side)) {
             dropped.adjoining += 1;
-            continue;
+        } else {
+            kept.push(entry);
         }
-        kept.push(entry);
+        seen.push(side);
     }
     kept
 }
@@ -475,8 +550,13 @@ pub(super) fn drop_subsumed(regions: &mut Vec<StructuralRegion>) -> usize {
         // Only wider runs, and among equals only those already settled, enter
         // the index. A pair of runs covering each other therefore cannot
         // remove both.
+        let places: Vec<(usize, ByteRange)> = regions[inner]
+            .occurrences
+            .iter()
+            .map(|occurrence| (occurrence.file, occurrence.range))
+            .collect();
         let covered = coverage
-            .candidates(&regions[inner])
+            .candidates(&places)
             .into_iter()
             .any(|outer| covers_run(&regions[outer], &regions[inner]));
         if covered {
@@ -598,11 +678,11 @@ impl RegionCoverageIndex {
         }
     }
 
-    /// Return IDs of regions covering the least-popular occurrence of `value`.
-    fn candidates(&self, value: &StructuralRegion) -> BTreeSet<usize> {
+    /// Return IDs of regions covering the least-popular of `places`.
+    fn candidates(&self, places: &[(usize, ByteRange)]) -> BTreeSet<usize> {
         let mut best: Option<BTreeSet<usize>> = None;
-        for occurrence in &value.occurrences {
-            let candidates = self.covering(occurrence, &mut 0);
+        for &(file, range) in places {
+            let candidates = self.covering(file, range, &mut 0);
             if candidates.is_empty() {
                 return candidates;
             }
@@ -616,23 +696,22 @@ impl RegionCoverageIndex {
         best.unwrap_or_default()
     }
 
-    /// Regions with an inserted occurrence that starts at or before, and ends
-    /// at or after, `occurrence`. `visited` counts the tree nodes read.
+    /// Regions with an inserted occurrence in `file` that starts at or before,
+    /// and ends at or after, `range`. `visited` counts the tree nodes read.
     pub(super) fn covering(
         &self,
-        occurrence: &RegionOccurrence,
+        file: usize,
+        range: ByteRange,
         visited: &mut usize,
     ) -> BTreeSet<usize> {
         let mut found = BTreeSet::new();
-        if let Some(covers) = self.files.get(&occurrence.file) {
-            let limit = covers
-                .starts
-                .partition_point(|&start| start <= occurrence.range.start);
+        if let Some(covers) = self.files.get(&file) {
+            let limit = covers.starts.partition_point(|&start| start <= range.start);
             covers.collect(
                 1,
                 (0, covers.tree.len() / 2),
                 limit,
-                occurrence.range.end + 1,
+                range.end + 1,
                 &mut found,
                 visited,
             );

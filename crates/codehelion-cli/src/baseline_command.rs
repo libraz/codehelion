@@ -40,7 +40,7 @@ pub(crate) fn baseline(action: &BaselineAction, out: &mut impl Write) -> Result<
         &root,
         args.db.as_deref(),
         &resolved_config,
-        false,
+        args.untrusted,
     )?;
     if !db_path.is_file() {
         bail!(

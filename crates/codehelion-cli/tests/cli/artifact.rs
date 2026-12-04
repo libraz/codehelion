@@ -602,8 +602,10 @@ fn artifact_compare_calibrates_against_the_configured_database_without_a_databas
         ])
         .assert()
         .failure()
+        // The configured database was opened and asked about the run: one
+        // that never recorded it names the run rather than a missing estimate.
         .stderr(predicate::str::contains(
-            "calibration found no saved estimate",
+            "scan run 1 was not found in this database",
         ));
 }
 

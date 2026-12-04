@@ -7,9 +7,11 @@ use super::model::{
     StructuralReport, StructuralStats, StructuralUnit,
 };
 use super::pairs::{lift_to_unit_pairs, unrepresented_pairs};
-use super::regions::{confirm_regions, drop_subsumed, fold_by_content, grow_runs};
+use super::regions::{
+    confirm_fallback, confirm_regions, drop_subsumed, fold_by_content, grow_runs,
+};
 use super::reporting::PairEvidence;
-use super::reporting::group_detail;
+use super::reporting::{group_detail, merge_equal_identities};
 use super::siblings::sweep_siblings_with_context;
 use super::units::{flatten_units_with_context, view};
 use crate::discovery::BuildVariant;
@@ -154,10 +156,19 @@ fn analyze_resolved_inner(
     let below_min_clone_token_pairs = candidate_pairs.saturating_sub(pairs.len());
 
     // Stage: fold the window seeds into the maximal shared runs they describe,
-    // then confirm each candidate run against the tokens it actually covers.
+    // then confirm each candidate run against the tokens it actually covers,
+    // falling back on its seeds where the run as a whole does not hold.
     let candidate_regions = maximal::consolidate(&candidate.pairs, &config.maximal);
     let (mut confirmed, mut dropped) = confirm_regions(
         &candidate_regions.shared,
+        files,
+        &index,
+        variant,
+        config.literals,
+    );
+    confirm_fallback(
+        &candidate_regions.fallback,
+        &mut confirmed,
         files,
         &index,
         variant,
@@ -211,7 +222,10 @@ fn analyze_resolved_inner(
             key: *unit.normalized_content.as_bytes(),
         })
         .collect();
-    let groups = grouping::group(&grouping_units, &edges, &config.grouping);
+    let mut groups = grouping::group(&grouping_units, &edges, &config.grouping);
+    // One id, one finding: groups that name one content set are one group.
+    merge_equal_identities(&mut groups.groups, &units, variant);
+    groups.stats.groups = groups.groups.len();
 
     // Per-group reporting detail: the stable clone id and the medoid-to-member
     // similarity breakdowns, read back from the verified edges grouping
@@ -262,7 +276,6 @@ fn analyze_resolved_inner(
     // sweep on purpose: both ask which units a group already accounts for, and
     // asking them about a group folded for nesting would return the nested cut
     // as a pair or a sibling instead.
-    let mut groups = groups;
     let mut details = details;
     let mut siblings = siblings;
     let subsumed_groups = fold_contained_groups(&mut groups, &mut details, &mut siblings, &units);

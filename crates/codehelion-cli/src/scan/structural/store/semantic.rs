@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 use codehelion_core::clone_class::CloneClass;
-use codehelion_core::engine;
 use codehelion_core::stable_id::{self, CloneGroupFingerprint};
 use codehelion_store::snapshot::{
     GroupRow, MemberRow, SemanticEvidenceRow, SemanticNodeMappingRow, SemanticOperationGraphRow,
@@ -48,15 +47,18 @@ pub(super) fn semantic_pair_row(
             })
         })
         .collect();
-    let canonical_unit = &inputs.analysis.units[pair.canonical.unit];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
+    let entropy = inputs.finding_entropy(
+        members
+            .iter()
+            .map(|member| inputs.unit_tokens(&inputs.analysis.units[member.unit])),
+    );
     let mut row = shared::stored_group(shared::StoredGroupCore {
         fingerprint,
         clone_type: CloneClass::RestrictedSemantic,
         scope: semantic_scope(members.iter().copied(), inputs.analysis),
         statements: None,
         score: pair.semantic_confidence,
-        entropy_bits: engine::content_entropy_bits(canonical_tokens, inputs.literals),
+        entropy_bits: entropy.bits,
         suppressed_by: inputs.semantic_pair_suppressed[index],
         ranked_down: recorded_ranked_down(ranking, &fingerprint.to_hex())?,
         priority: recorded_ranking(ranking, &fingerprint.to_hex())?,
@@ -65,7 +67,7 @@ pub(super) fn semantic_pair_row(
     row.test_code = test_code_evidence.is_some();
     row.test_code_evidence = test_code_evidence;
     row.split_pair = true;
-    row.suppress_reason = inputs.entropy_suppress_reason(row.entropy_bits, canonical_tokens.len());
+    row.suppress_reason = inputs.entropy_suppress_reason(entropy);
     row.semantic = Some(SemanticEvidenceRow {
         schema_version: pair.canonical.graph.schema_version.clone(),
         rule_id: pair.rule.id.to_string(),
@@ -104,15 +106,19 @@ pub(super) fn semantic_group_row(
     );
     let graph_json = semantic_graph_json(inputs, group.members.iter())?;
     let node_mappings = semantic_store_node_mappings(&group.canonical, &group.members);
-    let canonical_unit = &inputs.analysis.units[group.canonical.unit];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
+    let entropy = inputs.finding_entropy(
+        group
+            .members
+            .iter()
+            .map(|member| inputs.unit_tokens(&inputs.analysis.units[member.unit])),
+    );
     let mut row = shared::stored_group(shared::StoredGroupCore {
         fingerprint,
         clone_type: CloneClass::RestrictedSemantic,
         scope: semantic_scope(group.members.iter(), inputs.analysis),
         statements: None,
         score: group.semantic_confidence,
-        entropy_bits: engine::content_entropy_bits(canonical_tokens, inputs.literals),
+        entropy_bits: entropy.bits,
         suppressed_by: inputs.semantic_group_suppressed[index],
         ranked_down: recorded_ranked_down(ranking, &fingerprint.to_hex())?,
         priority: recorded_ranking(ranking, &fingerprint.to_hex())?,
@@ -120,7 +126,7 @@ pub(super) fn semantic_group_row(
     });
     row.test_code = test_code_evidence.is_some();
     row.test_code_evidence = test_code_evidence;
-    row.suppress_reason = inputs.entropy_suppress_reason(row.entropy_bits, canonical_tokens.len());
+    row.suppress_reason = inputs.entropy_suppress_reason(entropy);
     row.semantic = Some(SemanticEvidenceRow {
         schema_version: group.canonical.graph.schema_version.clone(),
         rule_id: group.rule.id.to_string(),

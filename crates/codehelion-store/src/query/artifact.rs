@@ -156,6 +156,7 @@ impl Store {
         source_scan_run_id: i64,
         clone_group_fingerprint_hex: &str,
     ) -> Result<Option<String>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let fingerprint = parse_hex_id(clone_group_fingerprint_hex)?;
         self.conn
             .query_row(
@@ -243,6 +244,7 @@ impl Store {
         artifact_content_fingerprint: [u8; 16],
         artifact_build_variant_fingerprint: [u8; 16],
     ) -> Result<Option<SelectedCloneGroupEstimate>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let fingerprint = parse_hex_id(clone_group_fingerprint_hex)?;
         // The analysis columns are aliased so the shared recency order names
         // result columns rather than repeating a table qualifier.
@@ -296,6 +298,7 @@ impl Store {
         source_scan_run_id: i64,
         clone_group_fingerprint_hex: &str,
     ) -> Result<Vec<(i64, ArtifactAnalysisCloneGroupSavings)>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let fingerprint = parse_hex_id(clone_group_fingerprint_hex)?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT artifact_analysis_id, {CLONE_GROUP_SAVINGS_COLUMNS}
@@ -328,6 +331,7 @@ impl Store {
         &self,
         source_scan_run_id: i64,
     ) -> Result<BTreeMap<String, Vec<(i64, ArtifactAnalysisCloneGroupSavings)>>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT artifact_analysis_id, {CLONE_GROUP_SAVINGS_COLUMNS}
              FROM artifact_analysis_clone_group_savings
@@ -481,6 +485,7 @@ impl Store {
         source_scan_run_id: i64,
         clone_group_fingerprint_hex: &str,
     ) -> Result<Vec<ArtifactAnalysisSavingsCalibration>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let fingerprint = parse_hex_id(clone_group_fingerprint_hex)?;
         let mut stmt = self.conn.prepare(
             "SELECT schema_version, artifact_analysis_id, source_build_variant_fingerprint,
@@ -583,6 +588,7 @@ impl Store {
         &self,
         source_scan_run_id: i64,
     ) -> Result<Vec<ArtifactAnalysisSavingsCalibration>, StoreError> {
+        self.ensure_completed_run(source_scan_run_id)?;
         let groups: Vec<Vec<u8>> = self
             .conn
             .prepare(

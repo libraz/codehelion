@@ -23,6 +23,9 @@ independently sized data regions, which WASM has; a source location needs debug
 evidence — DWARF for ELF, a matching dSYM for Mach-O, a matching PDB for PE/COFF,
 a recorded source-map URL for WASM.
 
+A file that opens with a bare `MZ` header and carries no PE signature is not
+treated as PE/COFF: it is reported as a wrong format, not as a corrupt image.
+
 A quantity the format cannot supply is reported as unavailable beside an
 assumption naming what was missing, rather than as a number.
 
@@ -61,7 +64,9 @@ codehelion artifact analyze path/to/binary --debug-file companion
 ```
 
 That works without a source scan. Add `--source-run` and `--build-variant` only
-when requesting source-artifact correlation.
+when requesting source-artifact correlation. A `--source-run` naming a scan run
+this database never recorded is refused, on `analyze` and on `compare`:
+`scan run N was not found in this database`.
 
 ## Build variants
 
@@ -420,12 +425,18 @@ progress, and timeout diagnostics name the phase that was running.
 
 - `--max-bytes` and `--timeout-seconds` adjust the input and time ceilings. The
   input ceiling also bounds how far DWARF and PDB debug information is expanded
-  into frames and line records.
+  into frames and line records, and every structure derived from debug
+  information, decompressed DWARF included, on every run and not only under
+  `--untrusted`.
 - `--max-memory-bytes <bytes>` enforces a worker virtual-memory ceiling on Linux;
   other platforms reject the option rather than silently ignoring it.
 - `--untrusted` clamps all three at once, so it is available on Linux only:
   elsewhere it fails rather than accept an artifact nobody vouches for under a
-  memory ceiling that cannot be enforced.
+  memory ceiling that cannot be enforced. Under it, `artifact compare` text and
+  CSV state the debug-derived ceiling beside the other three.
+
+`artifact compare` text and CSV state each side's size classification as a
+`before size assumption` and an `after size assumption`.
 
 `artifact report` and `artifact calibration` re-read what is already in the local
 database and run in process, so none of these options apply to them. The versioned

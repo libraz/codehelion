@@ -102,6 +102,23 @@ impl Report {
                  block(s); duplication confined to those bodies is not reported"
             )?;
         }
+        // A file past a per-file ceiling was never analysed, so the groups
+        // that would have involved it are absent rather than ruled out.
+        if summary.excluded.too_large > 0 {
+            writeln!(
+                out,
+                "{mark}warning: {} file(s) exceeded the max-file-bytes ceiling and were not read",
+                summary.excluded.too_large,
+            )?;
+        }
+        if summary.excluded.timed_out > 0 {
+            writeln!(
+                out,
+                "{mark}warning: {} file(s) exceeded the parse-timeout-ms ceiling and were not \
+                 analysed",
+                summary.excluded.timed_out,
+            )?;
+        }
         // Then what qualifies the report without unsettling it: a rule that
         // matched nothing, a policy this mode could not apply.
         let (covering, matched_nothing): (Vec<&UnusedRule>, Vec<&UnusedRule>) = summary

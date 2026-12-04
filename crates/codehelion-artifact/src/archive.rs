@@ -14,7 +14,8 @@ use crate::support::format_support;
 use crate::wasm::WasmBackend;
 use crate::{
     ArtifactArchiveMember, ArtifactBackend, ArtifactCapabilities, ArtifactError,
-    ArtifactFingerprint, ArtifactFormat, ArtifactIr, UnresolvedCall, detect_format,
+    ArtifactFingerprint, ArtifactFormat, ArtifactIr, ArtifactSourceMapping, UnresolvedCall,
+    detect_format,
 };
 use object::read::archive::ArchiveFile;
 
@@ -40,7 +41,7 @@ impl ArtifactBackend for ArchiveBackend {
     }
 
     fn parse(&self, bytes: &[u8]) -> Result<ArtifactIr, ArtifactError> {
-        self.parse_within(bytes, crate::dwarf::DwarfBudget::default())
+        self.parse_within(bytes, crate::dwarf::DwarfBudget::within(u64::MAX))
     }
 
     fn capabilities(&self) -> ArtifactCapabilities {
@@ -53,7 +54,8 @@ impl ArchiveBackend {
     ///
     /// The bounds travel to the members: an archive is read by reading what it
     /// holds, so a ceiling that stopped at the container would leave the parse
-    /// it delegates to unbounded.
+    /// it delegates to unbounded. The members share one budget, so what one
+    /// spends is gone for the next.
     ///
     /// # Errors
     ///
@@ -61,7 +63,7 @@ impl ArchiveBackend {
     pub fn parse_within(
         &self,
         bytes: &[u8],
-        budget: crate::dwarf::DwarfBudget,
+        mut budget: crate::dwarf::DwarfBudget,
     ) -> Result<ArtifactIr, ArtifactError> {
         // The reader below also accepts archive flavours this backend does not
         // claim. Without this guard a caller trying backends in turn would see
@@ -81,6 +83,7 @@ impl ArchiveBackend {
         // archive that was actually observed.
         let mut next_header = MEMBER_REGION_START;
         let mut pending = PendingGraph::default();
+        let mut names = NameBudget::within(observed_bytes);
         let mut architecture = MemberArchitecture::Unseen;
         for member in archive.members() {
             let member = match member {
@@ -100,7 +103,8 @@ impl ArchiveBackend {
                     break;
                 }
             };
-            let name = String::from_utf8_lossy(member.name()).into_owned();
+            let full_name = String::from_utf8_lossy(member.name());
+            let name = names.retain_member_name(&full_name);
             let (offset, size) = member.file_range();
             let thin = member.is_thin();
             if !thin {
@@ -129,7 +133,7 @@ impl ArchiveBackend {
                 // Thin members deliberately have no local payload. Their
                 // declared member paths are still distinct local evidence,
                 // unlike hashing the same empty byte slice for every member.
-                ArtifactFingerprint::from_content("thin-archive-member", name.as_bytes())
+                ArtifactFingerprint::from_content("thin-archive-member", full_name.as_bytes())
             } else {
                 ArtifactFingerprint::from_content("archive-member", data)
             };
@@ -152,10 +156,17 @@ impl ArchiveBackend {
                         .to_owned(),
                 );
             } else if let Some(format) = format {
-                match parse_member(format, data, budget) {
+                match parse_member(format, data, &mut budget) {
                     Ok(member_ir) => {
                         architecture.observe(member_ir.architecture.as_deref());
-                        merge_member(&mut ir, member_ir, &provenance, offset, &mut pending);
+                        merge_member(
+                            &mut ir,
+                            member_ir,
+                            &provenance,
+                            offset,
+                            &mut pending,
+                            &mut names,
+                        );
                     }
                     Err(error) => provenance.parse_error = Some(error.to_string()),
                 }
@@ -182,6 +193,57 @@ impl ArchiveBackend {
             data_segments: !ir.data_segments.is_empty(),
         };
         Ok(ir)
+    }
+}
+
+/// Bytes of member and section names one archive parse may retain.
+///
+/// A long-name table entry can be referenced by any number of member headers,
+/// and every section of a member carries its member's name, so what is copied
+/// grows with the member and section counts rather than with the input. The
+/// allowance is a multiple of the input length; a name that does not fit is
+/// elided, and the member or section is still listed.
+struct NameBudget {
+    remaining: usize,
+}
+
+/// Stands in for a member name the budget could not retain.
+const ELIDED_MEMBER_NAME: &str = "<name elided>";
+
+/// Retained name bytes allowed per byte of archive input.
+const NAME_BYTES_PER_INPUT_BYTE: usize = 4;
+
+impl NameBudget {
+    fn within(input_bytes: u64) -> Self {
+        Self {
+            remaining: usize::try_from(input_bytes)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(NAME_BYTES_PER_INPUT_BYTE),
+        }
+    }
+
+    /// Take `bytes` if that many remain.
+    const fn take(&mut self, bytes: usize) -> bool {
+        if bytes > self.remaining {
+            return false;
+        }
+        self.remaining -= bytes;
+        true
+    }
+
+    fn retain_member_name(&mut self, name: &str) -> String {
+        if self.take(name.len()) {
+            name.to_owned()
+        } else {
+            ELIDED_MEMBER_NAME.to_owned()
+        }
+    }
+
+    /// A section name qualified by its member, or `None` once none fits.
+    fn retain_section_name(&mut self, member: &str, section: Option<&str>) -> Option<String> {
+        let section = section.unwrap_or_default();
+        let length = member.len().saturating_add(1).saturating_add(section.len());
+        self.take(length).then(|| format!("{member}:{section}"))
     }
 }
 
@@ -238,12 +300,12 @@ fn incomplete_member(name: String, offset: u64, size: u64, error: &str) -> Artif
 fn parse_member(
     format: ArtifactFormat,
     bytes: &[u8],
-    budget: crate::dwarf::DwarfBudget,
+    budget: &mut crate::dwarf::DwarfBudget,
 ) -> Result<ArtifactIr, ArtifactError> {
     match format {
         ArtifactFormat::Wasm => WasmBackend.parse(bytes),
-        ArtifactFormat::Elf => ElfBackend.parse_within(bytes, None, budget),
-        ArtifactFormat::MachO => MachOBackend.parse_within(bytes, None, None, budget),
+        ArtifactFormat::Elf => ElfBackend.parse_charged(bytes, None, budget),
+        ArtifactFormat::MachO => MachOBackend.parse_charged(bytes, None, None, budget),
         ArtifactFormat::PeCoff => PeCoffBackend.parse(bytes),
         ArtifactFormat::Archive => Err(ArtifactError::Unsupported {
             format: ArtifactFormat::Archive,
@@ -264,14 +326,14 @@ fn merge_member(
     provenance: &ArtifactArchiveMember,
     base: u64,
     pending: &mut PendingGraph,
+    names: &mut NameBudget,
 ) {
     archive.capabilities.debug_info_unreadable |= member.capabilities.debug_info_unreadable;
     archive.capabilities.normalized_duplicates |= member.capabilities.normalized_duplicates;
-    let prefix = format!("{}:", provenance.name);
     archive
         .sections
         .extend(member.sections.into_iter().map(|mut section| {
-            section.name = Some(format!("{prefix}{}", section.name.unwrap_or_default()));
+            section.name = names.retain_section_name(&provenance.name, section.name.as_deref());
             section.offset = base.saturating_add(section.offset);
             section
         }));
@@ -323,11 +385,12 @@ fn merge_member(
             relocation.offset = base.saturating_add(relocation.offset);
             relocation
         }));
-    archive.source_mappings.extend(member.source_mappings);
-    archive
-        .source_mappings
-        .sort_by(|left, right| left.uri.cmp(&right.uri));
-    archive.source_mappings.dedup();
+    pending.source_mappings.extend(
+        member
+            .source_mappings
+            .into_iter()
+            .map(|mapping| mapping.uri),
+    );
     archive
         .data_segments
         .extend(member.data_segments.into_iter().map(|mut data| {
@@ -349,12 +412,19 @@ struct PendingGraph {
     entry_points: Vec<usize>,
     indirect_references: Vec<usize>,
     calls: Vec<PositionalCall>,
+    /// Source-map references of every member, ordered and deduplicated.
+    source_mappings: BTreeSet<String>,
 }
 
 impl PendingGraph {
     /// Give every merged symbol its own fingerprint, then record calls and
     /// roots by it. Byte-identical members collide on every symbol here.
     fn finish(self, archive: &mut ArtifactIr) {
+        archive.source_mappings = self
+            .source_mappings
+            .into_iter()
+            .map(|uri| ArtifactSourceMapping { uri })
+            .collect();
         let roots: BTreeSet<usize> = self
             .entry_points
             .iter()
@@ -1082,5 +1152,82 @@ mod tests {
                 .all(|symbol| symbol.normalized.is_some() && !symbol.code.is_empty()),
             "{ir:#?}"
         );
+    }
+
+    /// A GNU member header whose name field is `name`, spelled as given.
+    fn raw_header(name: &str, size: usize) -> Vec<u8> {
+        let mut header = format!("{name:<16}").into_bytes();
+        header.extend(b"0           0     0     100644  ");
+        header.extend(format!("{size:<10}").as_bytes());
+        header.extend(b"`\n");
+        header
+    }
+
+    /// One long-name table entry referenced by every member header costs the
+    /// archive the name once per member unless retained names are bounded.
+    #[test]
+    fn a_long_name_shared_by_many_members_is_not_retained_once_per_member() {
+        let table = format!("{}/\n", "n".repeat(4096));
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend(raw_header("//", table.len()));
+        archive.extend(table.as_bytes());
+        let module = b"\0asm\x01\0\0\0";
+        for _ in 0..300 {
+            archive.extend(raw_header("/0", module.len()));
+            archive.extend(module);
+        }
+
+        let ir = ArchiveBackend.parse(&archive).expect("parse the archive");
+
+        assert_eq!(ir.archive_members.len(), 300);
+        let retained: usize = ir
+            .archive_members
+            .iter()
+            .map(|member| member.name.len())
+            .sum();
+        assert!(
+            retained <= NAME_BYTES_PER_INPUT_BYTE * archive.len(),
+            "{retained} name bytes retained from {} input bytes",
+            archive.len()
+        );
+    }
+
+    #[test]
+    fn a_name_budget_elides_what_does_not_fit_and_keeps_what_does() {
+        let mut names = NameBudget { remaining: 12 };
+
+        assert_eq!(names.retain_member_name("short.o"), "short.o");
+        assert_eq!(names.retain_member_name("longer.o"), ELIDED_MEMBER_NAME);
+        assert_eq!(
+            names.retain_section_name("a", Some(".t")),
+            Some("a:.t".to_owned())
+        );
+        assert_eq!(names.retain_section_name("member", Some(".text")), None);
+    }
+
+    /// Members each declaring a distinct source map merge into one sorted,
+    /// deduplicated list, however many members carry it.
+    #[test]
+    fn member_source_mappings_merge_into_one_sorted_deduplicated_list() {
+        let mut archive = b"!<arch>\n".to_vec();
+        let mut expected = BTreeSet::new();
+        for member in 0..3000_u32 {
+            let uri = format!("m{:04}.map", (member * 7) % 2500);
+            let mut module = b"\0asm\x01\0\0\0".to_vec();
+            module.extend([0, u8::try_from(1 + 16 + uri.len()).expect("short"), 16]);
+            module.extend(b"sourceMappingURL");
+            module.extend(uri.as_bytes());
+            archive.extend(archive_member(&format!("w{member}.o"), &module));
+            expected.insert(uri);
+        }
+
+        let ir = ArchiveBackend.parse(&archive).expect("parse the archive");
+
+        let uris: Vec<_> = ir
+            .source_mappings
+            .iter()
+            .map(|mapping| mapping.uri.clone())
+            .collect();
+        assert_eq!(uris, expected.into_iter().collect::<Vec<_>>());
     }
 }

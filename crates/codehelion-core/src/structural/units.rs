@@ -236,11 +236,13 @@ impl UnitWalk<'_> {
 /// The reportable unit kind of an IR shape, or `None` for a shape that is not
 /// an analysed unit. The unit shapes here are exactly the ones
 /// [`features::extract`] walks, so unit indices stay aligned.
+///
+/// A closure shape is a unit whatever its body: Structural mode sees the parse
+/// tree, so an expression-bodied closure counts too, where Fast mode anchors
+/// block-bodied closures only.
 const fn unit_kind(shape: &Shape) -> Option<UnitKind> {
-    match *shape {
-        Shape::Function => Some(UnitKind::Function),
-        Shape::Method => Some(UnitKind::Method),
-        Shape::Closure => Some(UnitKind::Closure),
+    match shape.unit_kind() {
+        Some(kind @ (UnitKind::Function | UnitKind::Method | UnitKind::Closure)) => Some(kind),
         _ => None,
     }
 }

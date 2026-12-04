@@ -70,6 +70,12 @@ const CORPORA: &[Expected] = &[
         without_shape_gate: 3,
     },
     Expected {
+        path: "synthetic/cpp-common-signature",
+        groups: 1,
+        without_near_match: 1,
+        without_shape_gate: 1,
+    },
+    Expected {
         path: "synthetic/rust-graded",
         groups: 1,
         without_near_match: 1,
@@ -117,9 +123,9 @@ const CORPORA: &[Expected] = &[
     // the shorter one is folded into the longer and counted as covered by it.
     Expected {
         path: "labeled/codehelion-store/snapshot",
-        groups: 3,
-        without_near_match: 3,
-        without_shape_gate: 3,
+        groups: 4,
+        without_near_match: 4,
+        without_shape_gate: 4,
     },
     Expected {
         path: "labeled/cjson/snapshot",
@@ -129,9 +135,9 @@ const CORPORA: &[Expected] = &[
     },
     Expected {
         path: "labeled/lz4/snapshot",
-        groups: 29,
-        without_near_match: 29,
-        without_shape_gate: 29,
+        groups: 28,
+        without_near_match: 28,
+        without_shape_gate: 28,
     },
     // One of the eighty is a smaller cut of another and is folded into it. The
     // two others nested inside a longer finding are not cuts of it but nested
@@ -140,27 +146,27 @@ const CORPORA: &[Expected] = &[
     // whatever becomes of the routines holding it.
     Expected {
         path: "labeled/serde-json/snapshot",
-        groups: 79,
-        without_near_match: 79,
-        without_shape_gate: 79,
+        groups: 80,
+        without_near_match: 80,
+        without_shape_gate: 80,
     },
     Expected {
         path: "labeled/spdlog/snapshot",
-        groups: 51,
-        without_near_match: 51,
-        without_shape_gate: 51,
+        groups: 50,
+        without_near_match: 50,
+        without_shape_gate: 50,
     },
     Expected {
         path: "labeled/bitflags/snapshot",
-        groups: 15,
-        without_near_match: 15,
-        without_shape_gate: 15,
+        groups: 19,
+        without_near_match: 19,
+        without_shape_gate: 19,
     },
     Expected {
         path: "labeled/tinyxml2/snapshot",
-        groups: 27,
-        without_near_match: 27,
-        without_shape_gate: 27,
+        groups: 26,
+        without_near_match: 26,
+        without_shape_gate: 26,
     },
 ];
 
@@ -365,6 +371,32 @@ fn removing_a_candidate_stage_changes_nothing_it_was_recorded_to_change() {
         "no labelled corpus snapshot was materialized, so no labelled case was scored"
     );
     assert!(complaints.is_empty(), "\n{complaints}");
+}
+
+/// Every synthetic corpus the accuracy harness scores has an ablation row.
+#[test]
+fn every_scored_synthetic_corpus_is_ablated() {
+    let accuracy = include_str!("corpus_accuracy.rs");
+    let scored: Vec<&str> = accuracy
+        .lines()
+        .filter_map(|line| line.strip_prefix("        name: \""))
+        .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+        .collect();
+    assert!(
+        !scored.is_empty(),
+        "no scored corpus found in corpus_accuracy.rs"
+    );
+    let missing: Vec<&str> = scored
+        .into_iter()
+        .filter(|name| {
+            let path = format!("synthetic/{name}");
+            !CORPORA.iter().any(|expected| expected.path == path)
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "scored by corpus_accuracy but not ablated here: {missing:?}"
+    );
 }
 
 /// Whether a corpus row is a labelled snapshot rather than a committed tree.

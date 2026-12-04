@@ -29,7 +29,10 @@ pub(super) use comparison::{
     pairs_both_artifacts, symbol_change,
 };
 pub(super) use compression::CompressedSizeReport;
-pub(super) use facts::{ARTIFACT_FACTS, COMPARISON_FACTS, ReportFact};
+pub(super) use facts::{
+    ARTIFACT_FACTS, CAPABILITY_FACTS, COMPARISON_FACTS, COMPARISON_SIZE_FACTS, CORRELATION_FACTS,
+    ReportFact,
+};
 pub(super) use ownership::{
     OwnershipDeltaReport, OwnershipReport, ToolchainHoldingsReport, declared_ownership,
     family_label, ownership_label, ownership_of, symbol_owners,

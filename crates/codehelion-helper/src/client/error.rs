@@ -71,6 +71,12 @@ pub enum HelperError {
         /// Its explanation.
         message: String,
     },
+    /// Consecutive restarts spent the budget, so no further helper is started.
+    #[error("the helper broke too many times in a row to be restarted again")]
+    RestartBudgetExhausted {
+        /// What was said about the failure that spent the budget.
+        last_failure: Vec<String>,
+    },
     /// The conversation itself broke.
     #[error(transparent)]
     Frame(#[from] FrameError),
@@ -90,17 +96,25 @@ fn describe(stderr: &[String]) -> String {
 
 /// The reason a unit has no IR, given how talking to the helper went.
 ///
-/// A refusal is not a crash. The helper received the request, understood it,
-/// and answered that it would not handle it — a restart puts the same question
-/// to the same program, so it is classified as something a retry cannot change.
+/// The one place a failure becomes a reason, and the match is exhaustive. A
+/// refusal is not a crash: the helper received the request and answered that
+/// it could not handle it, so a restart would put the same question to the same
+/// program and it is classified as something a retry cannot change. It is
+/// still a helper that failed, never a unit nobody asked about.
 pub(super) const fn unavailability(error: &HelperError) -> Unavailability {
     match error {
         HelperError::TimedOut { .. } => Unavailability::HelperTimedOut,
         HelperError::NoCommonProtocol { .. }
         | HelperError::MissingRequiredCapability { .. }
         | HelperError::ProtocolMismatch { .. } => Unavailability::ToolchainMismatch,
-        HelperError::Refused { .. } => Unavailability::NotSupported,
-        _ => Unavailability::HelperDied,
+        HelperError::Refused { .. } => Unavailability::UnreadableSchema,
+        HelperError::RestartBudgetExhausted { .. } => Unavailability::RestartBudgetExhausted,
+        HelperError::NotFound { .. }
+        | HelperError::PoisonedAfterTimeout
+        | HelperError::Died { .. }
+        | HelperError::Mismatched { .. }
+        | HelperError::Frame(_)
+        | HelperError::Sandbox(_) => Unavailability::HelperDied,
     }
 }
 
@@ -115,6 +129,7 @@ pub(super) fn explanation(error: &HelperError) -> Vec<String> {
         // Its own rendering repeats these lines, so they are reported as the
         // helper wrote them rather than folded into one sentence.
         HelperError::Died { stderr } => stderr.clone(),
+        HelperError::RestartBudgetExhausted { last_failure } => last_failure.clone(),
         other => vec![other.to_string()],
     }
 }
@@ -128,5 +143,38 @@ pub(super) const fn unknown_identity() -> HelperIdentity {
         toolchains: Vec::new(),
         capabilities: Vec::new(),
         executes: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A helper that answered a request with a failure is a helper that failed:
+    /// the unit is never filed under a reason that says nobody was asked.
+    #[test]
+    fn a_refusal_is_a_helper_failure_a_retry_cannot_change() {
+        let reason = unavailability(&HelperError::Refused {
+            code: "unreadable_request".into(),
+            message: "declined".into(),
+        });
+        assert!(reason.is_helper_failure(), "{reason:?}");
+        assert!(!reason.worth_retrying(), "{reason:?}");
+    }
+
+    /// An exhausted budget reports the failure that spent it.
+    #[test]
+    fn an_exhausted_budget_explains_itself_with_the_last_failure() {
+        let error = HelperError::RestartBudgetExhausted {
+            last_failure: vec!["crashed on src/broken.rs".into()],
+        };
+        assert_eq!(
+            unavailability(&error),
+            Unavailability::RestartBudgetExhausted
+        );
+        assert_eq!(
+            explanation(&error),
+            vec!["crashed on src/broken.rs".to_owned()]
+        );
     }
 }

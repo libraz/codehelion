@@ -344,18 +344,23 @@ fn tally_gamma(items: &[String], seed: usize) -> usize {
 #[test]
 fn a_nested_loop_body_is_reported_once() {
     let report = analyze(&[NESTED_DONOR, NESTED_HOST, SUMMARY_TWIN]);
-    // The exact loop body is the common source span. The surrounding host
-    // statements are deliberately distinct, so no wider summary-only region
-    // may turn this into a second finding.
-    assert_eq!(shape(&report), vec![(CloneClass::Type1, 4, 2)]);
-    assert_eq!(report.stats.region_subsumed, 0);
+    // The two accumulators, the loop and the two statements after it are
+    // verbatim in both hosts; the bare `push` call ends the run in the donor.
+    // That run accounts for the loop body inside it, so the body is not a
+    // second finding.
+    assert_eq!(shape(&report), vec![(CloneClass::Type1, 5, 2)]);
+    assert_eq!(report.stats.region_subsumed, 1);
 }
 
 #[test]
 fn a_verbatim_nested_run_survives_a_renamed_surrounding_host() {
-    // The surrounding host uses renamed values, but the loop body itself is
-    // still verbatim and must stay visible as the stronger local fact.
+    // The surrounding run matches only up to renaming, but the loop body
+    // inside it is still verbatim and must stay visible as the stronger local
+    // fact: two claims, neither subsuming the other.
     let report = analyze(&[NESTED_DONOR, RENAMED_NESTED_HOST, SUMMARY_TWIN]);
-    assert_eq!(shape(&report), vec![(CloneClass::Type1, 4, 2)]);
+    assert_eq!(
+        shape(&report),
+        vec![(CloneClass::Type1, 4, 2), (CloneClass::Type2, 5, 2)]
+    );
     assert_eq!(report.stats.region_subsumed, 0);
 }

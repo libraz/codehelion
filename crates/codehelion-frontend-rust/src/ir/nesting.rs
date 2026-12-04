@@ -13,7 +13,7 @@ use codehelion_core::ir::{
 };
 use ra_ap_syntax::SourceFile;
 
-use super::{IrBuilder, PARSE_EDITION, STRUCTURAL_FRONTEND_VERSION};
+use super::{IrBuilder, PARSE_EDITION, STRUCTURAL_FRONTEND_VERSION, parser_text};
 
 /// Tokens that end both a generic argument list and an expression, so any `<`
 /// or assignment still open in the current group has been given back by the
@@ -27,6 +27,13 @@ const CHAIN_CLEARING_TOKENS: &[&str] =
 /// deeply as it is long, so they end the generic and assignment nesting of the
 /// expression before them but leave the operator count standing.
 const OPERAND_KEYWORDS: &[&str] = &["return", "break", "yield"];
+
+/// Keywords that open an expression with a nested operand of their own. One of
+/// them directly after a token that expects an operand (`if if if x {} {} {}`)
+/// nests the parser once per keyword, which the clearing at a statement start
+/// must not hide. `for` stays out of [`CHAIN_CLEARING_TOKENS`] because of
+/// `for<'a>` binders and `impl Trait for Type`; it is charged here only.
+const CONTROL_KEYWORDS: &[&str] = &["if", "while", "match", "let", "for"];
 
 /// Right-associative assignment operators. Each one makes the parser descend
 /// into the rest of the expression, so `x = y = z` nests as deeply as it is
@@ -49,6 +56,16 @@ fn operator_nesting(text: &str) -> Option<usize> {
         | ".." | "..=" | "..." | "==" | "!=" | "<=" | ">=" => Some(1),
         _ => None,
     }
+}
+
+/// Whether an expression operand is expected directly after the token, so that
+/// a [`CONTROL_KEYWORDS`] entry following it nests inside the previous one.
+fn expects_operand(text: &str) -> bool {
+    operator_nesting(text).is_some()
+        || ASSIGNMENT_TOKENS.contains(&text)
+        || OPERAND_KEYWORDS.contains(&text)
+        || CONTROL_KEYWORDS.contains(&text)
+        || text == "in"
 }
 
 /// Whether a token can be the last one of an expression, so that a `(` or `[`
@@ -108,6 +125,9 @@ struct NestingDepth {
     /// Whether the previous token ended an expression, which makes a `(` or
     /// `[` after it a call or index on that expression.
     after_value: bool,
+    /// Whether the previous token expects an operand, which makes a control
+    /// keyword after it a nested expression.
+    after_operand_opener: bool,
 }
 
 impl NestingDepth {
@@ -126,6 +146,7 @@ impl NestingDepth {
             arrows: 0,
             after_value: false,
             after_else: false,
+            after_operand_opener: false,
         }
     }
 
@@ -194,6 +215,8 @@ impl NestingDepth {
         let text = token.text.as_str();
         let after_else = std::mem::replace(&mut self.after_else, text == "else");
         let after_value = std::mem::replace(&mut self.after_value, ends_expression(token));
+        let nested_operand =
+            std::mem::replace(&mut self.after_operand_opener, expects_operand(text));
         match text {
             // `else if` recurses once per link, and the conditions and blocks
             // between links must not give the count back.
@@ -259,6 +282,11 @@ impl NestingDepth {
                 } else if OPERAND_KEYWORDS.contains(&text) {
                     self.close_chain(self.chains);
                     self.open_operators(1);
+                } else if nested_operand && CONTROL_KEYWORDS.contains(&text) {
+                    // Nested in an operand position: ends the generic and
+                    // assignment nesting but leaves the operator count standing.
+                    self.close_chain(self.chains);
+                    self.open_operators(1);
                 } else if CHAIN_CLEARING_TOKENS.contains(&text) {
                     self.close_chain(self.chains);
                     self.clear_operators();
@@ -309,7 +337,7 @@ pub(super) fn depth_error_file(source: &str, tokens: Vec<Token>, range: ByteRang
         end: range.end,
     };
     let prefix = source.get(..prefix_end).unwrap_or("");
-    let parse = SourceFile::parse(prefix, PARSE_EDITION);
+    let parse = SourceFile::parse(&parser_text(prefix), PARSE_EDITION);
     let root = parse.syntax_node();
     let mut builder = IrBuilder::new(prefix);
     builder.collect_tokens(&root);
@@ -577,6 +605,27 @@ mod tests {
             format!("fn f() {{ f{}; }}", "()".repeat(nesting)),
             format!("fn f() {{ a{}; }}", ".m()".repeat(nesting)),
             format!("fn f() {{ a{}; }}", "?()".repeat(nesting)),
+            format!("fn f() {{ {}x {}", "if ".repeat(3_000), "{} ".repeat(3_000)),
+            format!(
+                "fn f() {{ {}x {}",
+                "match ".repeat(3_000),
+                "{} ".repeat(3_000)
+            ),
+            format!(
+                "fn f() {{ {}x {}",
+                "while ".repeat(3_000),
+                "{} ".repeat(3_000)
+            ),
+            format!(
+                "fn f() {{ {}x {}",
+                "for a in ".repeat(3_000),
+                "{} ".repeat(3_000)
+            ),
+            format!(
+                "fn f() {{ {}x {}",
+                "if let a = ".repeat(3_000),
+                "{} ".repeat(3_000)
+            ),
         ] {
             let source_len = source.len();
             let file = parse_on_bounded_stack(source);

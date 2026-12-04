@@ -217,6 +217,9 @@ fn signature_sibling_generation_is_opt_in_and_reuse_profiles_are_isolated() {
 fn signature_siblings_keep_exact_json_funnel_guardrail_and_sarif_parity_across_reuse_and_replay() {
     let dir = signature_context_fixture();
     let root = dir.path();
+    // A distrusting scan reuses only from a database the operator named.
+    let database = root.join(".codehelion/parity.db");
+    let database_text = database.to_str().expect("database path is utf-8");
     let run_scan = |format: &str, extra: &[&str]| -> serde_json::Value {
         let mut args = vec![
             "scan",
@@ -227,6 +230,8 @@ fn signature_siblings_keep_exact_json_funnel_guardrail_and_sarif_parity_across_r
             "--siblings-by-signature",
             "--format",
             format,
+            "--db",
+            database_text,
         ];
         args.extend(extra);
         let output = cmd()
@@ -283,7 +288,15 @@ fn signature_siblings_keep_exact_json_funnel_guardrail_and_sarif_parity_across_r
 
     let replay_output = cmd()
         .current_dir(root)
-        .args(["report", "--run", &run_id.to_string(), "--format", "json"])
+        .args([
+            "report",
+            "--run",
+            &run_id.to_string(),
+            "--format",
+            "json",
+            "--db",
+            database_text,
+        ])
         .output()
         .expect("replay signature report");
     assert!(replay_output.status.success(), "{replay_output:?}");
@@ -314,6 +327,8 @@ fn signature_siblings_keep_exact_json_funnel_guardrail_and_sarif_parity_across_r
             &sarif_run_id.to_string(),
             "--format",
             "sarif",
+            "--db",
+            database_text,
         ])
         .output()
         .expect("replay signature SARIF");

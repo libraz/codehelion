@@ -8,7 +8,8 @@
 //! and callees carry each colour, and its unresolved calls. Refinement runs separately per weakly
 //! connected component of copy-to-copy edges, so adding an unrelated group of
 //! copies never moves another copy's identity. Copies the refinement cannot
-//! separate are numbered in file order and marked as such.
+//! separate, including those a component's round cap leaves tied, are numbered
+//! in file order and marked as such.
 //!
 //! Every set that feeds a hash is ordered, so the result depends only on the
 //! input and never on hash-map iteration order.
@@ -192,7 +193,15 @@ fn components(copies: &BTreeSet<usize>, graph: &Graph) -> Vec<Vec<usize>> {
     components
 }
 
-/// Refine one component's colours until its partition stops splitting.
+/// Most refinement rounds one component gets.
+///
+/// A chain of identical copies splits one layer per round, so uncapped the
+/// work grows with the square of the chain. Copies still tied at the cap are
+/// numbered in file order and marked, as for any other tie.
+const MAX_REFINEMENT_ROUNDS: usize = 64;
+
+/// Refine one component's colours until its partition stops splitting, or
+/// [`MAX_REFINEMENT_ROUNDS`] rounds have run.
 ///
 /// Each colour folds in the previous one, so the partition only gets finer.
 /// Each splitting round adds at least one class, so at most
@@ -206,7 +215,7 @@ fn refine(component: &[usize], graph: &Graph, colours: &mut [Colour]) {
             .len()
     };
     let mut before = distinct(colours);
-    loop {
+    for _ in 0..MAX_REFINEMENT_ROUNDS {
         let next: Vec<Colour> = component
             .iter()
             .map(|position| graph.next_colour(*position, colours))
@@ -639,6 +648,29 @@ mod tests {
 
         assert_eq!(expected, singleton_classes);
         assert_eq!(actual, expected);
+    }
+
+    /// A chain far longer than the round cap finishes, and the copies the cap
+    /// leaves tied are told apart by file order and marked.
+    #[test]
+    fn a_chain_longer_than_the_round_cap_falls_back_to_file_order() {
+        let count = 5_000;
+        let keys = vec![9; count];
+        let calls: Vec<_> = (0..count - 1)
+            .map(|position| call(position, position + 1))
+            .collect();
+
+        let (symbols, _) = assigned(&keys, &[], &calls);
+
+        assert_unique(&symbols);
+        assert!(symbols.iter().any(|symbol| symbol.identity_by_order));
+        assert!(
+            symbols
+                .iter()
+                .take(MAX_REFINEMENT_ROUNDS / 2)
+                .all(|symbol| !symbol.identity_by_order),
+            "copies the rounds did reach keep their refined identity"
+        );
     }
 
     #[test]

@@ -78,13 +78,14 @@ fn semantic_partition_persistence_failure_publishes_unrecorded_partitions() {
 
     let database = root.join(".codehelion/audit.db");
     let connection = Connection::open(&database).expect("open semantic SQLite database");
+    // One run id is left: the first partition stages and the second cannot,
+    // so the staged one has to be discarded. A planted trigger would be
+    // refused before the scan got that far.
     connection
         .execute_batch(
-            "CREATE TRIGGER force_semantic_scan_complete
-             BEFORE UPDATE OF status ON scan_run WHEN NEW.status = 'completed'
-             BEGIN SELECT RAISE(FAIL, 'forced semantic completion failure'); END;",
+            "UPDATE sqlite_sequence SET seq = 9223372036854775806 WHERE name = 'scan_run';",
         )
-        .expect("install semantic persistence trigger");
+        .expect("leave one run id in the sequence");
     let before: i64 = connection
         .query_row("SELECT COUNT(*) FROM scan_run", [], |row| row.get(0))
         .expect("count completed semantic runs");
@@ -121,10 +122,7 @@ fn semantic_partition_persistence_failure_publishes_unrecorded_partitions() {
         1,
         "{stderr}"
     );
-    assert!(
-        stderr.contains("forced semantic completion failure"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("database or disk is full"), "{stderr}");
     assert!(
         !stderr.contains("hint: "),
         "persistence failure is not analysis: {stderr}"

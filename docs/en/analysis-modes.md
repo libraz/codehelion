@@ -60,7 +60,7 @@ It needs a helper for each language it should analyse — `codehelion-backend-ru
 for Rust, `codehelion-backend-clang` for C and C++ — installed on `PATH` or named
 with `--helper`. `codehelion doctor` reports which are present, the protocol
 version each speaks, the compiler each found, and what each says it can supply.
-When the tree holds sources but no installed helper reads any of their languages,
+When the tree holds sources but no installed helper that answers reads any of their languages,
 the scan fails and names `--mode structural` as the way to analyse the tree
 without one; it never falls back to Structural silently. In a tree with several
 languages, a language with no helper is analysed as Structural while the others

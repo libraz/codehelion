@@ -98,6 +98,19 @@ pub(in crate::artifact) const ARTIFACT_CSV_HEADER: &[&str] = &[
     "name_stem",
     "stem_parameterized",
     "stem_instances",
+    "exported",
+    "size_inferred",
+    "mapping_coverage",
+    "mapped_symbol_bytes",
+    "mapped_symbol_bytes_ratio",
+    "unmapped_symbol_bytes",
+    "source_entities",
+    "unmapped_sources",
+    "unmapped_symbol_reasons_json",
+    "unmapped_source_reasons_json",
+    "normalized_duplicates",
+    "call_graph",
+    "dead_code_unavailable_reason",
 ];
 
 /// The columns one kind of record in the artifact CSV carries.
@@ -161,6 +174,17 @@ pub(in crate::artifact) const RECORD_COLUMNS: &[RecordColumns] = &[
             column::RELOCATIONS,
             column::SOURCE_MAPPINGS,
             column::DATA_SEGMENTS,
+            column::MAPPING_COVERAGE,
+            column::MAPPED_SYMBOL_BYTES,
+            column::MAPPED_SYMBOL_BYTES_RATIO,
+            column::UNMAPPED_SYMBOL_BYTES,
+            column::SOURCE_ENTITIES,
+            column::UNMAPPED_SOURCES,
+            column::UNMAPPED_SYMBOL_REASONS_JSON,
+            column::UNMAPPED_SOURCE_REASONS_JSON,
+            column::NORMALIZED_DUPLICATES,
+            column::CALL_GRAPH,
+            column::DEAD_CODE_UNAVAILABLE_REASON,
         ],
     },
     RecordColumns {
@@ -183,6 +207,8 @@ pub(in crate::artifact) const RECORD_COLUMNS: &[RecordColumns] = &[
             column::IDENTITY_BY_ORDER,
             column::OWNER,
             column::OWNERSHIP,
+            column::EXPORTED,
+            column::SIZE_INFERRED,
         ],
     },
     RecordColumns {
@@ -556,6 +582,30 @@ pub(in crate::artifact) mod column {
     pub(in crate::artifact) const NAME_STEM: usize = 86;
     pub(in crate::artifact) const STEM_PARAMETERIZED: usize = 87;
     pub(in crate::artifact) const STEM_INSTANCES: usize = 88;
+    pub(in crate::artifact) const EXPORTED: usize = 89;
+    pub(in crate::artifact) const SIZE_INFERRED: usize = 90;
+    // Written through `CORRELATION_FACTS` and `CAPABILITY_FACTS`.
+    #[cfg(test)]
+    pub(in crate::artifact) const MAPPING_COVERAGE: usize = 91;
+    #[cfg(test)]
+    pub(in crate::artifact) const MAPPED_SYMBOL_BYTES: usize = 92;
+    #[cfg(test)]
+    pub(in crate::artifact) const MAPPED_SYMBOL_BYTES_RATIO: usize = 93;
+    #[cfg(test)]
+    pub(in crate::artifact) const UNMAPPED_SYMBOL_BYTES: usize = 94;
+    #[cfg(test)]
+    pub(in crate::artifact) const SOURCE_ENTITIES: usize = 95;
+    #[cfg(test)]
+    pub(in crate::artifact) const UNMAPPED_SOURCES: usize = 96;
+    #[cfg(test)]
+    pub(in crate::artifact) const UNMAPPED_SYMBOL_REASONS_JSON: usize = 97;
+    #[cfg(test)]
+    pub(in crate::artifact) const UNMAPPED_SOURCE_REASONS_JSON: usize = 98;
+    #[cfg(test)]
+    pub(in crate::artifact) const NORMALIZED_DUPLICATES: usize = 99;
+    #[cfg(test)]
+    pub(in crate::artifact) const CALL_GRAPH: usize = 100;
+    pub(in crate::artifact) const DEAD_CODE_UNAVAILABLE_REASON: usize = 101;
 }
 
 /// Every comparison CSV column, in the order they are written, under the same
@@ -623,6 +673,29 @@ pub(in crate::artifact) const COMPARE_CSV_HEADER: &[&str] = &[
     "before_bodies",
     "after_bodies",
     "counterpart_fingerprint",
+    "max_debug_derived_items",
+    "before_observed_bytes",
+    "before_duplicated_bytes",
+    "before_duplicated_bytes_normalized",
+    "before_retained_bytes",
+    "before_shared_dependency_bytes",
+    "before_duplicated_data_bytes",
+    "before_upper_bound_savings_bytes",
+    "before_estimated_refactor_savings_bytes",
+    "before_verified_savings_bytes",
+    "before_clone_confidence",
+    "before_savings_confidence",
+    "after_observed_bytes",
+    "after_duplicated_bytes",
+    "after_duplicated_bytes_normalized",
+    "after_retained_bytes",
+    "after_shared_dependency_bytes",
+    "after_duplicated_data_bytes",
+    "after_upper_bound_savings_bytes",
+    "after_estimated_refactor_savings_bytes",
+    "after_verified_savings_bytes",
+    "after_clone_confidence",
+    "after_savings_confidence",
 ];
 
 /// Column positions in [`COMPARE_CSV_HEADER`].
@@ -678,4 +751,5 @@ pub(in crate::artifact) mod compare_column {
     pub(in crate::artifact) const BEFORE_BODIES: usize = 59;
     pub(in crate::artifact) const AFTER_BODIES: usize = 60;
     pub(in crate::artifact) const COUNTERPART_FINGERPRINT: usize = 61;
+    pub(in crate::artifact) const MAX_DEBUG_DERIVED_ITEMS: usize = 62;
 }

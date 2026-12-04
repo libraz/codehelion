@@ -163,6 +163,7 @@ impl Store {
     ///
     /// Returns any underlying database error.
     pub fn run_compiler_helpers(&self, run_id: i64) -> Result<Vec<CompilerHelperRow>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         read::helpers(&self.conn, run_id)
     }
 
@@ -174,6 +175,7 @@ impl Store {
     /// [`StoreError::UnknownVocabulary`] when a row names a classification
     /// this build does not know; otherwise any underlying database error.
     pub fn run_compiler_units(&self, run_id: i64) -> Result<Vec<StoredCompilerUnit>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         read::units(&self.conn, run_id)
     }
 
@@ -191,6 +193,7 @@ impl Store {
         &self,
         run_id: i64,
     ) -> Result<Option<CompilerCoverage>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         read::coverage(&self.conn, run_id)
     }
 
@@ -207,6 +210,7 @@ impl Store {
         run_id: i64,
         key: &str,
     ) -> Result<Vec<StoredExpansion>, StoreError> {
+        self.ensure_completed_run(run_id)?;
         read::family(&self.conn, run_id, key)
     }
 }

@@ -27,8 +27,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use codehelion_helper_protocol::tree_file::{Links, TreeFileError, read_regular_bounded};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 
+use crate::connection::{SQLITE_BUSY_TIMEOUT, connect};
 use crate::{StoreError, schema};
 
 /// The number of attempts allowed when a database changes during validation.
@@ -46,9 +47,6 @@ const SNAPSHOT_SIDECARS: &[&str] = &["-wal", "-journal"];
 /// temporary disk. The scan's per-file ceiling does not apply: the database is
 /// the tool's own accumulating output, not a source file.
 const MAX_SNAPSHOT_MEMBER_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-
-/// Time one private validation connection waits for a writer to finish.
-const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often a database that looks orphaned is looked at again.
 const ORPHAN_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -93,10 +91,14 @@ struct FileStamp {
 pub(super) fn validate_existing(path: &Path) -> Result<(), StoreError> {
     ensure_members_are_regular(path)?;
     match validate_in_place(path) {
-        // A schema this build does not support is a complete answer, and
-        // reaching it read-only is the whole point: nothing was recovered,
-        // checkpointed or copied to find it out.
-        result @ (Ok(()) | Err(StoreError::UnsupportedSchema { .. })) => result,
+        // A schema this build does not support, or one holding objects it
+        // never creates, is a complete answer, and reaching it read-only is the
+        // whole point: nothing was recovered, checkpointed or copied to find it
+        // out.
+        result @ (Ok(())
+        | Err(
+            StoreError::UnsupportedSchema { .. } | StoreError::ForeignSchemaObject { .. },
+        )) => result,
         // Anything else means the database could not be read this way, which a
         // private copy can still settle.
         Err(_) => validate_private_copy(path, MAX_SNAPSHOT_MEMBER_BYTES),
@@ -109,11 +111,10 @@ pub(super) fn validate_existing(path: &Path) -> Result<(), StoreError> {
 /// rollback journal to serve it: a database in either state fails here instead
 /// of being repaired behind the user's back.
 fn validate_in_place(path: &Path) -> Result<(), StoreError> {
-    let conn = Connection::open_with_flags(
+    let conn = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     schema::validate_existing(&conn)
 }
 
@@ -295,11 +296,10 @@ fn copy_one(
 }
 
 fn validate_snapshot(path: &Path) -> Result<(), StoreError> {
-    let conn = Connection::open_with_flags(
+    let conn = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(SQLITE_BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     schema::validate_existing(&conn)
 }
@@ -329,20 +329,24 @@ fn io_error(error: &std::io::Error) -> StoreError {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
+    use rusqlite::Connection;
+
     use super::*;
 
     /// A database at the current baseline, with rows enough to have pages.
+    ///
+    /// The rows go into one of the baseline's own tables: an object this build
+    /// did not create would make the database one it refuses.
     fn populated(path: &Path) {
         let store = crate::Store::open(path).expect("a fresh database opens");
         store
             .conn
             .execute_batch(
-                "CREATE TABLE weight (id INTEGER PRIMARY KEY, body TEXT);
-                 INSERT INTO weight (body)
+                "INSERT INTO suppression (scope, pattern, active)
                  WITH RECURSIVE many(n) AS (
                      SELECT 1 UNION ALL SELECT n + 1 FROM many WHERE n < 2000
                  )
-                 SELECT hex(randomblob(256)) FROM many;",
+                 SELECT 'path_glob', hex(randomblob(256)), 0 FROM many;",
             )
             .expect("the rows are written");
     }
@@ -464,7 +468,8 @@ mod tests {
             conn.busy_timeout(SQLITE_BUSY_TIMEOUT).unwrap();
             while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
                 conn.execute(
-                    "INSERT INTO weight (body) VALUES (hex(randomblob(256)))",
+                    "INSERT INTO suppression (scope, pattern, active)
+                     VALUES ('path_glob', hex(randomblob(256)), 0)",
                     [],
                 )
                 .expect("the writer keeps writing");

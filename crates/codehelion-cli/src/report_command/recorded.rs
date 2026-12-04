@@ -1,7 +1,7 @@
 //! Rebuilding one report model from what the store recorded.
 
 use super::{Context, Result, RunOrigin, Store, report, scan};
-use codehelion_store::seam::SeamEntryRecord;
+use codehelion_store::seam::{SeamEntryRecord, SeamRunRecord};
 
 pub(super) fn recorded_build_variant_settings(
     settings: &[codehelion_store::query::StoredSetting],
@@ -167,13 +167,14 @@ fn recorded_groups(store: &Store, run_id: i64) -> Result<Vec<report::Group>> {
 /// [`Store::seam_run_for_scan`] names, so a replay of an earlier run never
 /// shows a measurement taken after it.
 ///
-/// A delta is reported only where the previous run under the same settings
-/// carried the same seam, under the same id and over the same members. A seam
-/// written into the ledger since then, or cut differently, has no earlier
+/// A delta is reported only against a previous run whose [`ComparableBasis`]
+/// agrees: the same evaluation settings over the same first commit. It must
+/// also carry the same seam, under the same id and over the same members. A
+/// seam written into the ledger since then, or cut differently, has no earlier
 /// generation, and subtracting against one would report the ledger's change as
-/// movement in the code. A findings delta additionally
-/// needs both generations' findings to come from scans of the same modes and
-/// build variants; otherwise it would report the change of scan as movement.
+/// movement in the code. A findings delta additionally needs both generations'
+/// findings to come from known scans taken under the same detection
+/// parameters; otherwise it would report the change of scan as movement.
 ///
 /// # Errors
 ///
@@ -186,14 +187,24 @@ pub(crate) fn recorded_seam(store: &Store, scan_run_id: i64) -> Result<Option<re
     let Some(latest) = store.seam_run_for_scan(root_path, scan_run_id)? else {
         return Ok(None);
     };
-    let previous = store.preceding_seam_run(root_path, latest.id, &latest.run.settings_digest)?;
-    let comparable_findings = match &previous {
-        Some(previous) => {
-            findings_basis(store, latest.run.scan_run_id)?
-                == findings_basis(store, previous.run.scan_run_id)?
+    let latest_basis = comparable_basis(store, &latest.run)?;
+    // The nearest earlier generation this one may be compared with: the same
+    // measurement over the same range, however many others sit between.
+    let mut cursor = latest.id;
+    let previous = loop {
+        let Some(candidate) =
+            store.preceding_seam_run(root_path, cursor, &latest.run.settings_digest)?
+        else {
+            break None;
+        };
+        let basis = comparable_basis(store, &candidate.run)?;
+        if let Some(findings) = latest_basis.compare(&basis) {
+            break Some((candidate, findings));
         }
-        None => false,
+        cursor = candidate.id;
     };
+    let comparable_findings = previous.as_ref().is_some_and(|(_, findings)| *findings);
+    let previous = previous.map(|(run, _)| run);
     let count = |value: i64| u64::try_from(value).unwrap_or(0);
     let seams = latest
         .run
@@ -247,24 +258,53 @@ fn same_seam(earlier: &SeamEntryRecord, later: &SeamEntryRecord) -> bool {
     earlier.seam_id == later.seam_id && members(earlier) == members(later)
 }
 
-/// The analysis modes and build variants a seam run's finding counts were
-/// taken from: every partition of the scan invocation it mapped, or nothing
-/// when it mapped none or that scan is gone.
-fn findings_basis(
-    store: &Store,
-    scan_run_id: Option<i64>,
-) -> Result<std::collections::BTreeSet<(String, String)>> {
-    let Some(run_id) = scan_run_id else {
-        return Ok(std::collections::BTreeSet::new());
-    };
-    if store.run_summary(run_id)?.is_none() {
-        return Ok(std::collections::BTreeSet::new());
+/// Everything that decides whether two recorded seam runs may be compared.
+#[derive(Debug, PartialEq, Eq)]
+struct ComparableBasis {
+    /// The evaluation settings' digest and the first commit of the range.
+    evaluation: (String, Option<String>),
+    /// The analysis modes, build variants and minimum clone length the
+    /// findings were counted under; `None` when the scan is unknown.
+    findings: Option<std::collections::BTreeSet<(String, String, i64)>>,
+}
+
+impl ComparableBasis {
+    /// Whether `self` and `other` are generations of one measurement, and if
+    /// so whether their findings counts are comparable as well.
+    fn compare(&self, other: &Self) -> Option<bool> {
+        (self.evaluation == other.evaluation)
+            .then(|| self.findings.is_some() && self.findings == other.findings)
     }
-    Ok(store
-        .run_invocation(run_id)?
-        .into_iter()
-        .map(|origin| (origin.analysis_mode, origin.variant_fingerprint))
-        .collect())
+}
+
+/// The basis `run` is compared under, built once from everything that affects
+/// what its counts mean.
+///
+/// The findings part is every partition of the scan invocation the run mapped,
+/// and is unknown when it mapped none or that scan has since been pruned: two
+/// unknown scans cannot be shown to agree.
+fn comparable_basis(store: &Store, run: &SeamRunRecord) -> Result<ComparableBasis> {
+    let findings = match run.scan_run_id {
+        Some(run_id) if store.run_summary(run_id)?.is_some() => {
+            let basis: std::collections::BTreeSet<_> = store
+                .run_invocation(run_id)?
+                .into_iter()
+                .map(|origin| {
+                    (
+                        origin.analysis_mode,
+                        origin.variant_fingerprint,
+                        origin.min_clone_tokens,
+                    )
+                })
+                .collect();
+            (!basis.is_empty()).then_some(basis)
+        }
+        _ => None,
+    };
+    Ok(ComparableBasis {
+        evaluation: (run.settings_digest.clone(), run.first_commit.clone()),
+        findings,
+    })
 }
 
 #[cfg(test)]
@@ -275,6 +315,53 @@ fn findings_basis(
 )]
 mod tests {
     use super::*;
+
+    fn basis(first: Option<&str>, findings: Option<&[(&str, &str, i64)]>) -> ComparableBasis {
+        ComparableBasis {
+            evaluation: ("digest".to_string(), first.map(str::to_string)),
+            findings: findings.map(|scans| {
+                scans
+                    .iter()
+                    .map(|(mode, variant, tokens)| {
+                        ((*mode).to_string(), (*variant).to_string(), *tokens)
+                    })
+                    .collect()
+            }),
+        }
+    }
+
+    #[test]
+    fn two_generations_compare_only_over_one_range_and_one_set_of_settings() {
+        let scan: &[(&str, &str, i64)] = &[("fast", "v", 50)];
+        let base = basis(Some("aa"), Some(scan));
+        assert_eq!(base.compare(&basis(Some("aa"), Some(scan))), Some(true));
+        assert_eq!(base.compare(&basis(Some("bb"), Some(scan))), None);
+        let mut other_settings = basis(Some("aa"), Some(scan));
+        other_settings.evaluation.0 = "other".to_string();
+        assert_eq!(base.compare(&other_settings), None);
+    }
+
+    #[test]
+    fn a_findings_delta_needs_known_scans_under_the_same_detection_parameters() {
+        let scan: &[(&str, &str, i64)] = &[("fast", "v", 50)];
+        let base = basis(Some("aa"), Some(scan));
+        for differing in [
+            &[("structural", "v", 50)][..],
+            &[("fast", "w", 50)][..],
+            &[("fast", "v", 30)][..],
+        ] {
+            assert_eq!(
+                base.compare(&basis(Some("aa"), Some(differing))),
+                Some(false)
+            );
+        }
+        // Two scans nobody can name are not shown to agree.
+        assert_eq!(
+            basis(Some("aa"), None).compare(&basis(Some("aa"), None)),
+            Some(false)
+        );
+        assert_eq!(base.compare(&basis(Some("aa"), None)), Some(false));
+    }
 
     #[test]
     fn stored_variant_settings_restore_the_language_and_sequence_order() {

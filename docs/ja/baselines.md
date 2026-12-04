@@ -13,7 +13,9 @@ codehelion scan --mode structural     # ツリーを読む
 codehelion baseline create .          # 起点を記録する
 ```
 
-`baseline create` は、直前に記録されたスキャンが報告した finding を `codehelion-baseline.json` に凍結します（`--file` で別のパスを指定できます）。`baseline update` は最新のスキャンが報告しなくなった項目を落とします。重複が実際に減ったときに baseline が縮むのはこの操作です。
+`baseline create` は、直前に記録されたスキャンが報告した finding を `codehelion-baseline.json` に凍結します（`--file` で別のパスを指定できます）。`baseline update` は最新のスキャンが報告しなくなった項目を落とします。重複が実際に減ったときに baseline が縮むのはこの操作です。どちらも `--untrusted` を受け付け、同じパスを `--untrusted` でスキャンした記録先のデータベースを解決します。
+
+build variant を重複して持つ baseline ファイル、または 1 つの build variant の中でグループを重複して持つ baseline ファイルは、`scan --baseline` が読むときに拒否されます。
 
 baseline が指すのはグループ単位なので、出現箇所の ID を書いても何にも一致しません。[安定した識別子](stable-ids.md)を参照してください。
 

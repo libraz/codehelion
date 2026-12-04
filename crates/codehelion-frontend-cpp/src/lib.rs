@@ -20,7 +20,7 @@ use codehelion_frontend_c::{fast_pass, lexer, units};
 
 /// Version tag of this frontend, used as a fingerprint input. The C++ dialect
 /// revision and the shared C-family lexer revision are both part of it.
-pub const FRONTEND_VERSION: &str = "cpp-lexer-v2+c-family-lexer-v2";
+pub const FRONTEND_VERSION: &str = "cpp-lexer-v2+c-family-lexer-v3";
 
 /// C++ keywords (C++23). Contextual keywords (`override`, `final`, `import`,
 /// `module`) lex as identifiers, matching how the grammar treats them.
@@ -416,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn enum_class_and_template_parameters_are_not_records() {
+    fn enum_class_is_one_record_and_template_parameters_are_not() {
         let src = "enum class Color { Red, Green };\n\
                    template <class T, class U> struct Pair { T a; U b; };";
         let out = lexed(src);
@@ -426,7 +426,7 @@ mod tests {
             .filter(|u| u.kind == UnitKind::Record)
             .map(|u| u.name.as_deref().unwrap_or(""))
             .collect();
-        assert_eq!(records, vec!["Pair"], "{:#?}", out.units);
+        assert_eq!(records, vec!["Color", "Pair"], "{:#?}", out.units);
     }
 
     /// Every unit as a `(kind, name)` pair, in token order.

@@ -176,10 +176,11 @@ impl Store {
                     "SELECT {SEAM_RUN_COLUMNS}
                      FROM seam_run
                      WHERE root_path = ?1
+                       AND id > ?2
                      ORDER BY {SEAM_RUN_RECENCY}
                      LIMIT 1"
                 ),
-                params![root_path],
+                params![root_path, self.history_floor().seam_run],
                 seam_run_row,
             )
             .optional()?;
@@ -202,6 +203,7 @@ impl Store {
         root_path: &str,
         scan_run_id: i64,
     ) -> Result<Option<StoredSeamRun>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let found = self
             .conn
             .query_row(
@@ -209,6 +211,7 @@ impl Store {
                     "SELECT {SEAM_RUN_COLUMNS}
                      FROM seam_run
                      WHERE root_path = ?1
+                       AND id > ?3
                        AND (scan_run_id IN (
                                 SELECT other.id FROM scan_run run
                                 JOIN scan_run other
@@ -220,7 +223,7 @@ impl Store {
                      ORDER BY {SEAM_RUN_RECENCY}
                      LIMIT 1"
                 ),
-                params![root_path, scan_run_id],
+                params![root_path, scan_run_id, self.history_floor().seam_run],
                 seam_run_row,
             )
             .optional()?;
@@ -252,12 +255,18 @@ impl Store {
                      FROM seam_run
                      WHERE root_path = ?1
                        AND settings_digest = ?3
+                       AND id > ?4
                        AND (recorded_at, id) <
                            (SELECT recorded_at, id FROM seam_run WHERE id = ?2)
                      ORDER BY {SEAM_RUN_RECENCY}
                      LIMIT 1"
                 ),
-                params![root_path, before, settings_digest],
+                params![
+                    root_path,
+                    before,
+                    settings_digest,
+                    self.history_floor().seam_run
+                ],
                 seam_run_row,
             )
             .optional()?;
@@ -279,6 +288,7 @@ impl Store {
         &self,
         scan_run_id: i64,
     ) -> Result<Vec<FindingLocation>, StoreError> {
+        self.ensure_completed_run(scan_run_id)?;
         let mut statement = self.conn.prepare(
             "SELECT f.file_path, COALESCE(f.start_line, 0)
              FROM clone_group_member m

@@ -4,6 +4,7 @@
   "files": [
     "src/parser.rs",
     "src/tests/all.rs",
+    "src/tests/all_named.rs",
     "src/tests/bitflags_match.rs",
     "src/tests/complement.rs",
     "src/tests/contains.rs",
@@ -1068,6 +1069,22 @@
           "file": "src/tests/all.rs",
           "start_line": 5,
           "end_line": 14
+        }
+      ]
+    },
+    {
+      "id": "nc-010",
+      "reason": "assertion-run",
+      "fragments": [
+        {
+          "file": "src/tests/all.rs",
+          "start_line": 5,
+          "end_line": 14
+        },
+        {
+          "file": "src/tests/all_named.rs",
+          "start_line": 5,
+          "end_line": 12
         }
       ]
     }

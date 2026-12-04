@@ -49,7 +49,7 @@ use crate::ir::{ByteRange, IrNode, SUMMARY_HEAD_TOKENS, Shape, SyntaxIrFile};
 /// Written into every feature hash after the domain string. Bump it when any
 /// feature's input derivation changes, so features from incompatible recipes
 /// never collide silently.
-pub const FEATURE_SCHEMA_VERSION: &str = "ir-features-v1";
+pub const FEATURE_SCHEMA_VERSION: &str = "ir-features-v2";
 
 /// Statement-window lengths, in statements. Windows slide with stride 1 over
 /// each block's statement sequence; a block shorter than a length yields no
@@ -272,9 +272,9 @@ impl UnitRef {
 /// One statement window: a fixed-length run of adjacent statements inside one
 /// block, hashed from per-statement summaries.
 ///
-/// The statements of a block are its direct children selected exactly as
-/// [`IrNode::statement_summaries`] selects them: statement shapes plus
-/// [`Shape::Native`] children. Each statement contributes its shape tag, its
+/// The statements of a block are the children
+/// [`IrNode::statement_children`] selects, the same selection
+/// [`IrNode::statement_summaries`] reads. Each statement contributes its shape tag, its
 /// native kind name (empty for common shapes) and the kind tags of its first
 /// [`SUMMARY_HEAD_TOKENS`] tokens — kinds, never texts, so consistent renames
 /// leave the hash unchanged.
@@ -511,11 +511,7 @@ fn native_kind(shape: &Shape) -> &str {
 
 /// Slide every window length over one block's statement sequence.
 fn block_windows(block: &IrNode, ordinal: u32, tokens: &[Token], out: &mut Vec<WindowFeature>) {
-    let statements: Vec<&IrNode> = block
-        .children
-        .iter()
-        .filter(|child| child.shape.is_statement() || matches!(child.shape, Shape::Native(_)))
-        .collect();
+    let statements: Vec<&IrNode> = block.statement_children().collect();
     for &length in WINDOW_LENGTHS {
         for (offset, window) in statements.windows(length).enumerate() {
             let mut hasher = FeatureHasher::new("stmt-window");

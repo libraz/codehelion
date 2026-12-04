@@ -373,11 +373,12 @@ impl<'a> CommentScan<'a> {
 
     /// Whether an unescaped apostrophe follows the cursor on its line.
     ///
-    /// A probe that finds none remembers the range it read: an apostrophe
-    /// inside that range was an escaped one there, so the rest of the range
-    /// holds none either. Each byte of a line is therefore read by at most one
-    /// failing probe, and a successful one is consumed by the literal it
-    /// found, which keeps the whole scan linear in the file's length.
+    /// The probe stops at the first unescaped apostrophe or newline, so a
+    /// successful one reads only up to the partner the literal then consumes.
+    /// A failing one remembers the range it read: an apostrophe inside it was
+    /// an escaped one there, so the rest of the range holds none either. Each
+    /// byte is therefore read by at most one failing probe, which keeps the
+    /// whole scan linear in the file's length.
     fn closing_quote_on_line(&mut self) -> bool {
         let (free_from, free_to) = self.apostrophe_free;
         if (free_from..free_to).contains(&self.index) {
@@ -385,15 +386,13 @@ impl<'a> CommentScan<'a> {
         }
         let from = self.index.saturating_add(1).min(self.text.len());
         let rest = self.text.as_bytes().get(from..).unwrap_or_default();
-        let line = rest
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map_or(rest, |end| rest.get(..end).unwrap_or_default());
-        if holds_closing_quote(line) {
-            return true;
+        match find_closing_quote(rest) {
+            Ok(()) => true,
+            Err(read) => {
+                self.apostrophe_free = (self.index, from.saturating_add(read));
+                false
+            }
         }
-        self.apostrophe_free = (self.index, from.saturating_add(line.len()));
-        false
     }
 
     /// Consume a raw string literal at the cursor, reporting whether one was
@@ -487,19 +486,29 @@ impl<'a> CommentScan<'a> {
     }
 }
 
-/// Whether `line` holds an unescaped apostrophe.
-fn holds_closing_quote(line: &[u8]) -> bool {
-    let mut bytes = line.iter();
-    while let Some(byte) = bytes.next() {
+/// Look for an unescaped apostrophe in `bytes`, stopping at the first newline.
+///
+/// `Err` carries how many bytes of the line were read without finding one.
+fn find_closing_quote(bytes: &[u8]) -> Result<(), usize> {
+    let mut index = 0usize;
+    while let Some(&byte) = bytes.get(index) {
         match byte {
-            b'\\' => {
-                bytes.next();
+            b'\n' => break,
+            // A backslash escapes the byte after it, except a newline, which
+            // still ends the line.
+            b'\\'
+                if bytes
+                    .get(index.saturating_add(1))
+                    .is_some_and(|next| *next != b'\n') =>
+            {
+                index = index.saturating_add(1);
             }
-            b'\'' => return true,
+            b'\'' => return Ok(()),
             _ => {}
         }
+        index = index.saturating_add(1);
     }
-    false
+    Err(index)
 }
 
 /// Compiled suppression rules for one scan.
@@ -1124,6 +1133,27 @@ mod tests {
         let at_cap = markers(&raw(&"d".repeat(16)), Language::Cpp);
         assert!(at_cap.is_empty(), "{at_cap:?}");
         assert_eq!(markers(&raw(&"d".repeat(17)), Language::Cpp), vec![1]);
+    }
+
+    /// A line of adjacent character literals is read in time proportional to
+    /// its length: each successful probe stops at its own closing quote
+    /// rather than at the end of the line.
+    #[test]
+    fn a_long_line_of_adjacent_literals_is_scanned_in_linear_time() {
+        // Far past what a rescan of the rest of the line per literal could
+        // finish, and well clear of a loaded machine's linear run.
+        let bound = std::time::Duration::from_secs(10);
+        let text = format!(
+            "int a[] = {{{}}}; // codehelion:ignore\n",
+            "'a',".repeat(1 << 19)
+        );
+        let adjacent = format!("{}\n// codehelion:ignore\n", "'a''a'".repeat(1 << 18));
+        for language in [Language::C, Language::Cpp] {
+            let started = std::time::Instant::now();
+            assert_eq!(markers(&text, language), vec![1], "{language:?}");
+            assert_eq!(markers(&adjacent, language), vec![2], "{language:?}");
+            assert!(started.elapsed() < bound, "{:?}", started.elapsed());
+        }
     }
 
     /// The marker-to-unit rule stated pairwise, as the reference the sorted

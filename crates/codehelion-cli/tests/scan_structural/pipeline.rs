@@ -207,7 +207,7 @@ fn json_reports_carry_the_breakdown_and_stay_deterministic() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|entry| entry["component"] == "maximal" && entry["version"] == "maximal-v1")
+            .any(|entry| entry["component"] == "maximal" && entry["version"] == "maximal-v2")
     );
     assert!(
         value["run"]["detector_versions"]

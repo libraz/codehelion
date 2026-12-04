@@ -556,3 +556,86 @@ fn one_file_spelled_with_either_separator_correlates_the_same_way() {
         "src/render.cpp",
     ));
 }
+
+/// Narrowing by line extent returns exactly what the extent predicates accept,
+/// in the order the scan reported the records, for every kind of extent a scan
+/// can record.
+#[test]
+fn line_lookup_agrees_with_the_extent_predicates() {
+    let extents: [(Option<u32>, Option<u32>); 8] = [
+        (Some(1), Some(10)),
+        (None, None),
+        (Some(5), Some(5)),
+        (Some(20), None),
+        (Some(30), Some(25)),
+        (Some(1), Some(40)),
+        (Some(8), Some(12)),
+        (None, Some(9)),
+    ];
+    let unit_at = |position: usize, path: &str, (start, end): (Option<u32>, Option<u32>)| {
+        SourceUnitIdentity {
+            fingerprint: UnitFingerprint::from_bytes([u8::try_from(position).unwrap(); 16]),
+            build_variant_fingerprint: BuildVariantFingerprint::from_bytes([4; 16]),
+            unit_kind: "function".to_owned(),
+            occurrence_ordinal: 1,
+            file_path: path.to_owned(),
+            name: Some(format!("unit{position}")),
+            start_line: start,
+            end_line: end,
+        }
+    };
+    let fragment_at = |position: usize, path: &str, (start, end): (Option<u32>, Option<u32>)| {
+        SourceFragmentIdentity {
+            fingerprint: FragmentFingerprint::from_bytes([u8::try_from(position).unwrap(); 16]),
+            finding_id: FindingId::from_bytes([u8::try_from(position).unwrap(); 16]),
+            clone_group_fingerprint: CloneGroupFingerprint::from_bytes([7; 16]),
+            is_canonical: false,
+            clone_confidence: 1.0,
+            build_variant_fingerprint: BuildVariantFingerprint::from_bytes([4; 16]),
+            file_path: path.to_owned(),
+            start_line: start,
+            end_line: end,
+        }
+    };
+    let mut units = Vec::new();
+    let mut fragments = Vec::new();
+    for (position, extent) in extents.into_iter().enumerate() {
+        units.push(unit_at(position, "src/a.rs", extent));
+        fragments.push(fragment_at(position, "src/a.rs", extent));
+        units.push(unit_at(position + 100, "src/b.rs", extent));
+        fragments.push(fragment_at(position + 100, "src/b.rs", extent));
+    }
+    let root = FilePath::new("/work");
+    let index = SourceLocationIndex::new(root, &units, &fragments);
+
+    for path in ["src/a.rs", "/work/src/a.rs", "src\\a.rs", "src/missing.rs"] {
+        let lines = (0..=45).map(Some).chain([None]);
+        for line in lines {
+            let expected_units: Vec<_> = units
+                .iter()
+                .filter(|unit| source_unit_matches(path, line, root, unit))
+                .map(|unit| unit.name.clone())
+                .collect();
+            let found_units: Vec<_> = index
+                .units_at(path, line)
+                .into_iter()
+                .map(|unit| unit.name.clone())
+                .collect();
+            assert_eq!(found_units, expected_units, "units at {path}:{line:?}");
+            let expected_fragments: Vec<_> = fragments
+                .iter()
+                .filter(|fragment| source_fragment_matches(path, line, root, fragment))
+                .map(|fragment| *fragment.finding_id.as_bytes())
+                .collect();
+            let found_fragments: Vec<_> = index
+                .fragments_at(path, line)
+                .into_iter()
+                .map(|fragment| *fragment.finding_id.as_bytes())
+                .collect();
+            assert_eq!(
+                found_fragments, expected_fragments,
+                "fragments at {path}:{line:?}"
+            );
+        }
+    }
+}

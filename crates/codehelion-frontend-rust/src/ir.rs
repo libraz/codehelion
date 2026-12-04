@@ -27,6 +27,8 @@ use codehelion_core::ir::{
     ByteRange, IR_SCHEMA_VERSION, IrNode, MAX_IR_DEPTH, Shape, Signature, StructuralFrontend,
     SyntaxIrFile, canonicalize_signatures,
 };
+use std::borrow::Cow;
+
 use ra_ap_syntax::{Edition, SourceFile, SyntaxKind, SyntaxNode};
 
 use crate::item::{self, HeaderToken, ItemKind};
@@ -45,7 +47,7 @@ use signature::{impl_header, rust_signature};
 /// Version tag of this structural frontend, used as a fingerprint input. Bump
 /// it whenever a change, including a parser upgrade, alters the token stream or
 /// the IR tree for unchanged input.
-pub const STRUCTURAL_FRONTEND_VERSION: &str = "rust-ir-v2";
+pub const STRUCTURAL_FRONTEND_VERSION: &str = "rust-ir-v3";
 
 /// Edition the parser assumes. Parsing is edition-tolerant enough for audit
 /// purposes; a wrong guess degrades to error ranges, never to a lost file.
@@ -70,7 +72,7 @@ impl StructuralFrontend for RustStructuralFrontend {
             return depth_error_file(source, preflight_tokens, range);
         }
 
-        let parse = SourceFile::parse(source, PARSE_EDITION);
+        let parse = SourceFile::parse(&parser_text(source), PARSE_EDITION);
         let root = parse.syntax_node();
 
         let mut builder = IrBuilder::new(source);
@@ -107,6 +109,17 @@ impl StructuralFrontend for RustStructuralFrontend {
             test_module: false,
         }
     }
+}
+
+/// The text the parser reads for `source`. A leading BOM is an encoding marker,
+/// not source, so it becomes whitespace of the same width: every byte offset
+/// still addresses the original and the parser sees no token or error for it.
+fn parser_text(source: &str) -> Cow<'_, str> {
+    source
+        .strip_prefix('\u{feff}')
+        .map_or(Cow::Borrowed(source), |rest| {
+            Cow::Owned(format!("   {rest}"))
+        })
 }
 
 /// How one CST node maps onto the IR.
@@ -641,9 +654,10 @@ impl S {
             vec![
                 Shape::VarDecl.tag(),
                 Shape::Assign.tag(),
+                Shape::Call.tag(),
                 Shape::Return.tag()
             ],
-            "a bare call statement is a Call node, which is not a statement shape"
+            "a bare call statement directly in the body is a statement"
         );
         let text: Vec<&str> = summaries[0]
             .tokens(&file.tokens)
@@ -758,10 +772,40 @@ impl S {
     }
 
     #[test]
+    fn expression_and_block_closures_are_both_closure_nodes() {
+        let file = parse("fn f() { let a = |x: u8| x + 1; let b = |x: u8| -> u8 { x }; }");
+        let mut closures = 0;
+        file.walk(&mut |node| closures += usize::from(node.shape == Shape::Closure));
+        assert_eq!(closures, 2);
+    }
+
+    #[test]
+    fn a_leading_bom_adds_no_token_and_no_error_range() {
+        let plain = parse("fn f() {}\n");
+        let with_bom = parse("\u{feff}fn f() {}\n");
+        let texts = |file: &SyntaxIrFile| -> Vec<String> {
+            file.tokens
+                .iter()
+                .map(|token| token.text.to_string())
+                .collect()
+        };
+        assert_eq!(texts(&with_bom), texts(&plain));
+        assert!(
+            with_bom.error_ranges.is_empty(),
+            "error ranges: {:?}",
+            with_bom.error_ranges
+        );
+        assert_eq!(with_bom.roots.len(), plain.roots.len());
+        assert_eq!(with_bom.roots[0].shape, Shape::Function);
+        // Byte offsets still address the original text, BOM included.
+        assert_eq!(with_bom.roots[0].range.start, '\u{feff}'.len_utf8());
+    }
+
+    #[test]
     fn file_carries_language_and_versions() {
         let frontend = RustStructuralFrontend;
         assert_eq!(frontend.language(), Language::Rust);
-        assert_eq!(frontend.frontend_version(), "rust-ir-v2");
+        assert_eq!(frontend.frontend_version(), "rust-ir-v3");
 
         let file = parse("fn a() {}");
         assert_eq!(file.language, Language::Rust);

@@ -1,7 +1,7 @@
 //! Conversion of structural analysis results into public report models.
 
 use super::REGION_SIMILARITY;
-use super::inputs::ReportInputs;
+use super::inputs::{FindingEntropy, ReportInputs};
 use super::model::{SemanticDetection, SemanticUnitGraph};
 use super::semantic_analysis::{
     semantic_group_member_fingerprints, semantic_member_ranks, semantic_scope,
@@ -19,7 +19,7 @@ use codehelion_core::clone_class::CloneScope;
 use codehelion_core::config::Stage;
 use codehelion_core::discovery::DiscoveryReport;
 use codehelion_core::discovery::{AnalysisMode, NORMALIZATION_VERSION};
-use codehelion_core::engine::{self, LiteralNorm};
+use codehelion_core::engine::LiteralNorm;
 use codehelion_core::features::FEATURE_SCHEMA_VERSION;
 use codehelion_core::grouping::GROUPING_VERSION;
 use codehelion_core::grouping::StructuralGroup;
@@ -78,9 +78,11 @@ fn build_semantic_pair(inputs: &ReportInputs<'_>, index: usize) -> report::Group
     );
     let test_code_evidence =
         aggregate_test_code_evidence(inputs.analysis, members.iter().map(|member| member.unit));
-    let canonical_unit = &inputs.analysis.units[pair.canonical.unit];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
-    let entropy_bits = engine::content_entropy_bits(canonical_tokens, inputs.literals);
+    let entropy = inputs.finding_entropy(
+        members
+            .iter()
+            .map(|member| inputs.unit_tokens(&inputs.analysis.units[member.unit])),
+    );
     let node_mappings = (0..pair.canonical.graph.nodes.len())
         .filter_map(|index| {
             let index = u32::try_from(index).ok()?;
@@ -97,17 +99,14 @@ fn build_semantic_pair(inputs: &ReportInputs<'_>, index: usize) -> report::Group
         scope: semantic_scope(members.iter().copied(), inputs.analysis),
         statements: None,
         confidence: pair.semantic_confidence,
-        entropy_bits,
+        entropy_bits: entropy.bits,
         members: semantic_members(inputs, &fingerprint, members.iter().copied()),
     });
     assembled.test_code = test_code_evidence.is_some();
     assembled.test_code_evidence = test_code_evidence;
     assembled.split_pair = true;
-    assembled.suppressed = inputs.finding_suppression(
-        entropy_bits,
-        canonical_tokens.len(),
-        inputs.semantic_pair_suppressed[index],
-    );
+    assembled.suppressed =
+        inputs.finding_suppression(entropy, inputs.semantic_pair_suppressed[index]);
     assembled.semantic = Some(report::SemanticEvidence {
         schema_version: pair.canonical.graph.schema_version.clone(),
         rules: vec![report::SemanticRuleEvidence {
@@ -142,25 +141,25 @@ fn build_semantic_group(inputs: &ReportInputs<'_>, index: usize) -> report::Grou
         semantic_group.members.iter().map(|member| member.unit),
     );
     let node_mappings = semantic_node_mappings(&semantic_group.canonical, &semantic_group.members);
-    let canonical_unit = &inputs.analysis.units[semantic_group.canonical.unit];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
-    let entropy_bits = engine::content_entropy_bits(canonical_tokens, inputs.literals);
+    let entropy = inputs.finding_entropy(
+        semantic_group
+            .members
+            .iter()
+            .map(|member| inputs.unit_tokens(&inputs.analysis.units[member.unit])),
+    );
     let mut assembled = shared::report_group(shared::ReportGroupCore {
         fingerprint: fingerprint.to_hex(),
         clone_type: codehelion_core::clone_class::CloneClass::RestrictedSemantic,
         scope: semantic_scope(semantic_group.members.iter(), inputs.analysis),
         statements: None,
         confidence: semantic_group.semantic_confidence,
-        entropy_bits,
+        entropy_bits: entropy.bits,
         members: semantic_members(inputs, &fingerprint, semantic_group.members.iter()),
     });
     assembled.test_code = test_code_evidence.is_some();
     assembled.test_code_evidence = test_code_evidence;
-    assembled.suppressed = inputs.finding_suppression(
-        entropy_bits,
-        canonical_tokens.len(),
-        inputs.semantic_group_suppressed[index],
-    );
+    assembled.suppressed =
+        inputs.finding_suppression(entropy, inputs.semantic_group_suppressed[index]);
     assembled.semantic = Some(report::SemanticEvidence {
         schema_version: semantic_group.canonical.graph.schema_version.clone(),
         rules: vec![report::SemanticRuleEvidence {
@@ -612,16 +611,14 @@ pub(super) fn discovery_exclusions(
 fn build_group(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     let group = &inputs.analysis.groups.groups[index];
     let detail = &inputs.analysis.details[index];
-    let canonical_unit = &inputs.analysis.units[group.canonical];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
-    let entropy_bits = engine::content_entropy_bits(canonical_tokens, inputs.literals);
+    let entropy = unit_entropy(inputs, &group.members);
     let mut assembled = shared::report_group(shared::ReportGroupCore {
         fingerprint: detail.fingerprint.to_hex(),
         clone_type: group.clone_type,
         scope: CloneScope::Unit,
         statements: None,
         confidence: group.min_pairwise,
-        entropy_bits,
+        entropy_bits: entropy.bits,
         members: unit_members(inputs, &detail.fingerprint, &group.members),
     });
     assembled.similarity = Some(similarity(group, detail));
@@ -637,12 +634,31 @@ fn build_group(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     assembled.test_code = detail.test_code;
     assembled.test_code_evidence = detail.test_code_evidence;
     assembled.width_family = detail.width_family;
-    assembled.suppressed = inputs.finding_suppression(
-        entropy_bits,
-        canonical_tokens.len(),
-        inputs.group_suppressed[index],
-    );
+    assembled.suppressed = inputs.finding_suppression(entropy, inputs.group_suppressed[index]);
     report::ranked(assembled, &inputs.weights, inputs.min_clone_tokens)
+}
+
+/// The entropy a unit-scoped finding is judged by, over its member units.
+pub(super) fn unit_entropy(inputs: &ReportInputs<'_>, members: &[usize]) -> FindingEntropy {
+    inputs.finding_entropy(
+        members
+            .iter()
+            .map(|&member| inputs.unit_tokens(&inputs.analysis.units[member])),
+    )
+}
+
+/// The entropy a duplicated run is judged by, over its occurrences' own tokens
+/// rather than their host units'.
+pub(super) fn region_entropy(
+    inputs: &ReportInputs<'_>,
+    region: &StructuralRegion,
+) -> FindingEntropy {
+    inputs.finding_entropy(
+        region
+            .occurrences
+            .iter()
+            .map(|occurrence| inputs.region_tokens(occurrence)),
+    )
 }
 
 /// A split pair's occurrences with the canonical instance first.
@@ -690,16 +706,14 @@ fn build_split_pair(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     let pair = &inputs.analysis.unrepresented[index];
     let members = &pair_members(pair);
     let test_code_evidence = aggregate_test_code_evidence(inputs.analysis, members.iter().copied());
-    let canonical_unit = &inputs.analysis.units[pair.canonical];
-    let canonical_tokens = inputs.unit_tokens(canonical_unit);
-    let entropy_bits = engine::content_entropy_bits(canonical_tokens, inputs.literals);
+    let entropy = unit_entropy(inputs, members);
     let mut assembled = shared::report_group(shared::ReportGroupCore {
         fingerprint: pair.fingerprint.to_hex(),
         clone_type: pair.class,
         scope: CloneScope::Unit,
         statements: None,
         confidence: pair.similarity,
-        entropy_bits,
+        entropy_bits: entropy.bits,
         members: unit_members(inputs, &pair.fingerprint, members),
     });
     assembled.identifier_jaccard = split_pair_identifier_jaccard(inputs, pair);
@@ -718,11 +732,7 @@ fn build_split_pair(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     assembled.test_code = test_code_evidence.is_some();
     assembled.test_code_evidence = test_code_evidence;
     assembled.width_family = pair.width_family;
-    assembled.suppressed = inputs.finding_suppression(
-        entropy_bits,
-        canonical_tokens.len(),
-        inputs.pair_suppressed[index],
-    );
+    assembled.suppressed = inputs.finding_suppression(entropy, inputs.pair_suppressed[index]);
     assembled.split_pair = true;
     report::ranked(assembled, &inputs.weights, inputs.min_clone_tokens)
 }
@@ -736,18 +746,14 @@ fn build_region(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     let region = &inputs.analysis.regions[inputs.regions.reported[index]];
     let ranks = ranks_within_host(occurrence_hosts(&inputs.analysis.units, region));
     let test_code_evidence = region_test_code_evidence(inputs.analysis, region);
-    let canonical = &region.occurrences[0];
-    let tokens = &inputs.irs[canonical.file].tokens;
-    let end = canonical.token_end.min(tokens.len());
-    let entropy_bits =
-        engine::content_entropy_bits(&tokens[canonical.token_start..end], inputs.literals);
+    let entropy = region_entropy(inputs, region);
     let mut assembled = shared::report_group(shared::ReportGroupCore {
         fingerprint: region.fingerprint.to_hex(),
         clone_type: region.clone_type,
         scope: CloneScope::Fragment,
         statements: Some(u64::from(region.statements)),
         confidence: REGION_SIMILARITY,
-        entropy_bits,
+        entropy_bits: entropy.bits,
         members: region
             .occurrences
             .iter()
@@ -782,11 +788,7 @@ fn build_region(inputs: &ReportInputs<'_>, index: usize) -> report::Group {
     assembled.identifier_jaccard = region_identifier_jaccard(inputs, region);
     assembled.test_code = test_code_evidence.is_some();
     assembled.test_code_evidence = test_code_evidence;
-    assembled.suppressed = inputs.finding_suppression(
-        entropy_bits,
-        end.saturating_sub(canonical.token_start),
-        inputs.region_suppressed[index],
-    );
+    assembled.suppressed = inputs.finding_suppression(entropy, inputs.region_suppressed[index]);
     report::ranked(assembled, &inputs.weights, inputs.min_clone_tokens)
 }
 

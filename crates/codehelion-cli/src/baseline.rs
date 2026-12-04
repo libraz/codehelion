@@ -284,8 +284,9 @@ impl Baseline {
     /// # Errors
     ///
     /// Returns an error when the file is not a regular file, is larger than a
-    /// baseline may be, cannot be read, is not valid JSON, or was written by a
-    /// build whose schema this one does not know.
+    /// baseline may be, cannot be read, is not valid JSON, was written by a
+    /// build whose schema this one does not know, or repeats a build variant
+    /// or a group within one.
     pub fn load(path: &Path) -> Result<Self> {
         let text = read_bounded(path, MAX_BASELINE_BYTES)?;
         let baseline: Self = serde_json::from_str(&text)
@@ -297,6 +298,29 @@ impl Baseline {
                 baseline.schema_version,
                 SCHEMA_VERSION
             );
+        }
+        // Every count read from a baseline is taken over unique entries.
+        let mut variants = BTreeSet::new();
+        for partition in &baseline.partitions {
+            let variant = partition.build_variant.fingerprint.as_str();
+            if !variants.insert(variant) {
+                bail!(
+                    "baseline {} has more than one partition for build variant {variant}",
+                    path.display()
+                );
+            }
+            let mut groups = BTreeSet::new();
+            if let Some(entry) = partition
+                .entries
+                .iter()
+                .find(|entry| !groups.insert(entry.group.as_str()))
+            {
+                bail!(
+                    "baseline {} lists group {} more than once for build variant {variant}",
+                    path.display(),
+                    entry.group
+                );
+            }
         }
         Ok(baseline)
     }
@@ -719,7 +743,9 @@ impl Entry {
 /// once, which is a fact about the source, and stops there.
 #[must_use]
 pub fn duplicated_tokens(members: impl Iterator<Item = u64>, canonical: u64) -> u64 {
-    members.sum::<u64>().saturating_sub(canonical)
+    members
+        .fold(0, u64::saturating_add)
+        .saturating_sub(canonical)
 }
 
 #[cfg(test)]

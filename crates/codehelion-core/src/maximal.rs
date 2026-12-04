@@ -53,10 +53,18 @@
 //! is indexed per file pair with a first-span sweep and two-dimensional Fenwick
 //! query, so a bucket of `m` folded regions costs `O(m log² m)`, not `O(m²)`.
 //!
+//! # Seeds stay available
+//!
+//! Folding and absorption decide on summaries, which can agree past the point
+//! where the code does: a run can grow onto a statement whose head merely looks
+//! alike, or swallow an inner run that holds while the whole does not. The seed
+//! matches are therefore kept as [`RegionSet::fallback`], for confirmation to
+//! fall back on where no confirmed run accounts for them.
+//!
 //! Output is deterministic: regions are keyed and ordered by content position
 //! alone, and the fold never depends on the order seeds arrive in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::candidate::{CandidatePair, StatementRun};
 use crate::containment_index::{ContainmentIndex, Rectangle};
@@ -67,7 +75,7 @@ use crate::ir::ByteRange;
 ///
 /// This changes which structural findings survive when the folding, extent, or
 /// containment policy changes, so it is recorded in the detector contract.
-pub const MAXIMAL_VERSION: &str = "maximal-v1";
+pub const MAXIMAL_VERSION: &str = "maximal-v2";
 
 /// Default minimum reportable region length, in statements: the shortest
 /// window length, so the floor never silently discards a run the seed layer
@@ -206,6 +214,10 @@ pub struct RegionSet {
     pub regions: Vec<CloneRegion>,
     /// One entry per duplicated run, holding every place it occurs.
     pub shared: Vec<SharedRegion>,
+    /// The seed matches folded or absorbed into [`Self::shared`], as occurrence
+    /// sets of their own: what to confirm where a run built from them does not
+    /// hold. A seed that is itself a reported region is not repeated here.
+    pub fallback: Vec<SharedRegion>,
     /// What the stage saw and dropped.
     pub stats: RegionStats,
 }
@@ -223,6 +235,9 @@ struct Alignment {
     /// `b.start - a.start`, which is constant along one shared run.
     shift: i64,
 }
+
+/// One seed match: the run and source bytes on each side.
+type Seed = (StatementRun, ByteRange, StatementRun, ByteRange);
 
 /// A run being grown, with the source bytes and seed count folded so far.
 #[derive(Debug, Clone, Copy)]
@@ -244,8 +259,7 @@ struct Growing {
 #[must_use]
 pub fn consolidate(pairs: &[CandidatePair], config: &MaximalConfig) -> RegionSet {
     let mut stats = RegionStats::default();
-    let mut runs: BTreeMap<Alignment, Vec<(StatementRun, ByteRange, StatementRun, ByteRange)>> =
-        BTreeMap::new();
+    let mut runs: BTreeMap<Alignment, Vec<Seed>> = BTreeMap::new();
 
     for pair in pairs {
         if pair.kind != FeatureKind::StatementWindow {
@@ -273,6 +287,8 @@ pub fn consolidate(pairs: &[CandidatePair], config: &MaximalConfig) -> RegionSet
             .or_default()
             .push((a_run, a_bytes, b_run, b_bytes));
     }
+
+    let mut seed_regions = seed_regions(&runs, config);
 
     let mut folded: Vec<CloneRegion> = Vec::new();
     for (alignment, mut seeds) in runs {
@@ -334,9 +350,15 @@ pub fn consolidate(pairs: &[CandidatePair], config: &MaximalConfig) -> RegionSet
     stats.regions = kept.len();
     let shared = share(&kept);
     stats.shared = shared.len();
+    let reported: BTreeSet<(RegionSide, RegionSide)> =
+        kept.iter().map(|region| (region.a, region.b)).collect();
+    seed_regions.retain(|region| !reported.contains(&(region.a, region.b)));
+    seed_regions.sort_unstable();
+    let fallback = share(&seed_regions);
     RegionSet {
         regions: kept,
         shared,
+        fallback,
         stats,
     }
 }
@@ -488,6 +510,42 @@ fn emit(alignment: &Alignment, grown: &Growing) -> CloneRegion {
             range: grown.b_bytes,
         },
         seeds: grown.seeds,
+    }
+}
+
+/// Every seed match as a region of its own, before any folding, leaving out
+/// the ones the folded regions would drop anyway.
+fn seed_regions(runs: &BTreeMap<Alignment, Vec<Seed>>, config: &MaximalConfig) -> Vec<CloneRegion> {
+    runs.iter()
+        .flat_map(|(alignment, seeds)| {
+            seeds.iter().map(|&(a_run, a_bytes, b_run, b_bytes)| {
+                seed_region(alignment, (a_run, a_bytes), (b_run, b_bytes))
+            })
+        })
+        .filter(|region| region.a.run.length >= config.min_statements && !overlaps_itself(region))
+        .collect()
+}
+
+/// One seed match as a region of its own, before any folding.
+const fn seed_region(
+    alignment: &Alignment,
+    (a_run, a_bytes): (StatementRun, ByteRange),
+    (b_run, b_bytes): (StatementRun, ByteRange),
+) -> CloneRegion {
+    CloneRegion {
+        a: RegionSide {
+            file: alignment.a_file,
+            unit: alignment.a_unit,
+            run: a_run,
+            range: a_bytes,
+        },
+        b: RegionSide {
+            file: alignment.b_file,
+            unit: alignment.b_unit,
+            run: b_run,
+            range: b_bytes,
+        },
+        seeds: 1,
     }
 }
 

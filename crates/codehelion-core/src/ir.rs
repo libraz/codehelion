@@ -35,7 +35,7 @@
 use core::fmt;
 
 use crate::discovery::Language;
-use crate::frontend::{Diagnostic, Lexeme, Token};
+use crate::frontend::{Diagnostic, Lexeme, Token, UnitKind};
 
 /// Version of the Syntax IR schema, carried per file. Not a fingerprint input.
 pub const IR_SCHEMA_VERSION: u32 = 1;
@@ -246,6 +246,20 @@ impl Shape {
         }
     }
 
+    /// The unit kind a node of this shape anchors, or `None` for a shape that
+    /// is not a unit. Every mode and frontend names unit kinds through this.
+    #[must_use]
+    pub const fn unit_kind(&self) -> Option<UnitKind> {
+        match self {
+            Self::Function => Some(UnitKind::Function),
+            Self::Method => Some(UnitKind::Method),
+            Self::Impl => Some(UnitKind::Impl),
+            Self::Record => Some(UnitKind::Record),
+            Self::Closure => Some(UnitKind::Closure),
+            _ => None,
+        }
+    }
+
     /// Whether this shape opens a lexical scope for alpha renaming.
     ///
     /// This is the structural basis normalization uses to rename identifiers
@@ -332,23 +346,36 @@ impl IrNode {
         }
     }
 
+    /// The children that are statements of this node, in source order.
+    ///
+    /// This is the one rule deciding what a statement sequence and a statement
+    /// window are made of. A child counts when its shape is a statement shape
+    /// ([`Shape::is_statement`]) or a [`Shape::Native`] node, which sits in
+    /// statement position by construction (C `goto`, a preprocessor
+    /// conditional inside a function body).
+    ///
+    /// A [`Shape::Call`] child counts only when this node is a
+    /// [`Shape::Block`]: the frontends emit a call statement (`f(x);`) as a
+    /// bare call node directly under its block, while a call under any other
+    /// parent is a condition or an operand, not a statement.
+    pub fn statement_children(&self) -> impl Iterator<Item = &Self> {
+        let in_block = matches!(self.shape, Shape::Block);
+        self.children.iter().filter(move |child| {
+            child.shape.is_statement()
+                || matches!(child.shape, Shape::Native(_))
+                || (in_block && matches!(child.shape, Shape::Call))
+        })
+    }
+
     /// The sequence of statement children, summarised.
     ///
-    /// This is the per-block statement sequence view of the IR: direct
-    /// children whose shapes are statements, in source order, each reduced
-    /// to its [`StatementSummary`]. Non-statement children (nested items,
-    /// blocks acting as expressions) are skipped, matching how statement
-    /// windows are cut.
-    ///
-    /// [`Shape::Native`] children are included: a native node that is a
-    /// direct child of the node being summarised sits in statement position
-    /// by construction (C `goto`, a preprocessor conditional inside a
-    /// function body), and dropping it would silently shorten the sequence.
+    /// This is the per-block statement sequence view of the IR: the children
+    /// [`Self::statement_children`] selects, each reduced to its
+    /// [`StatementSummary`]. Statement windows are cut from the same
+    /// selection, so the two views never disagree on what a statement is.
     #[must_use]
     pub fn statement_summaries(&self, tokens: &[Token]) -> Vec<StatementSummary> {
-        self.children
-            .iter()
-            .filter(|child| child.shape.is_statement() || matches!(child.shape, Shape::Native(_)))
+        self.statement_children()
             .map(|child| StatementSummary::of(child, tokens))
             .collect()
     }
@@ -363,7 +390,7 @@ impl Drop for IrNode {
     }
 }
 
-/// How many leading tokens a [`StatementSummary`] keeps.
+/// How many leading tokens of each statement a statement-window hash reads.
 pub const SUMMARY_HEAD_TOKENS: usize = 4;
 
 /// A statement reduced to its shape and the span of its tokens.
@@ -815,6 +842,57 @@ mod tests {
         );
         assert_eq!(summaries[1].shape_tag, Shape::Return.tag());
         assert_eq!(text(&summaries[1]), vec!["return", "x"]);
+    }
+
+    #[test]
+    fn call_statements_count_only_directly_under_a_block() {
+        let tokens: Vec<Token> = (0..12).map(|i| token("t", i * 8)).collect();
+        // `if (ready(x)) { .. }`: the call is the branch's condition.
+        let mut branch = node(Shape::Branch, 8, 12);
+        branch.children = vec![node(Shape::Call, 9, 11)];
+        let mut block = node(Shape::Block, 0, 12);
+        block.children = vec![
+            node(Shape::Call, 0, 2),
+            node(Shape::Call, 2, 4),
+            node(Shape::Call, 4, 6),
+            node(Shape::Call, 6, 8),
+            branch,
+        ];
+
+        let tags: Vec<u8> = block
+            .statement_summaries(&tokens)
+            .iter()
+            .map(|summary| summary.shape_tag)
+            .collect();
+        assert_eq!(
+            tags,
+            vec![
+                Shape::Call.tag(),
+                Shape::Call.tag(),
+                Shape::Call.tag(),
+                Shape::Call.tag(),
+                Shape::Branch.tag()
+            ],
+            "call statements in a block are statements"
+        );
+        assert!(
+            block.children[4].statement_summaries(&tokens).is_empty(),
+            "a call in condition position is not a statement"
+        );
+
+        // Statement windows read the same selection: five statements give two
+        // windows of length four.
+        let mut function = node(Shape::Function, 0, 12);
+        function.children = vec![block];
+        let mut file = file_of(vec![function]);
+        file.tokens = tokens;
+        let features = crate::features::extract(&file);
+        let windows_of_four = features.units[0]
+            .windows
+            .iter()
+            .filter(|window| window.length == 4)
+            .count();
+        assert_eq!(windows_of_four, 2);
     }
 
     #[test]

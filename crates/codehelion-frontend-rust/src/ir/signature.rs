@@ -6,6 +6,8 @@
 //! macros, higher-ranked binders, malformed headers — yields no signature at
 //! all rather than an approximate one.
 
+use std::collections::HashMap;
+
 use codehelion_core::discovery::Language;
 use codehelion_core::frontend::TokenKind;
 use codehelion_core::ir::Signature;
@@ -47,6 +49,34 @@ pub(super) struct GenericBinding {
     pub(super) name: String,
     pub(super) role: &'static str,
     pub(super) index: usize,
+}
+
+/// The generic bindings in scope for one function, by spelling, so a lookup
+/// per token does not scan the list.
+#[derive(Debug, Default)]
+pub(super) struct GenericBindings {
+    by_name: HashMap<String, GenericBinding>,
+    role_counts: HashMap<&'static str, usize>,
+}
+
+impl GenericBindings {
+    /// Bind `name` under `role`, numbering it after the earlier bindings of
+    /// that role. `false`, binding nothing, when `name` is already bound.
+    fn bind(&mut self, name: String, role: &'static str) -> bool {
+        if self.by_name.contains_key(&name) {
+            return false;
+        }
+        let count = self.role_counts.entry(role).or_insert(0);
+        let index = *count;
+        *count += 1;
+        self.by_name
+            .insert(name.clone(), GenericBinding { name, role, index });
+        true
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&GenericBinding> {
+        self.by_name.get(name)
+    }
 }
 
 pub(super) fn rust_signature(node: &SyntaxNode) -> Option<Signature> {
@@ -202,8 +232,8 @@ fn rust_has_nested_generic_binder(
         })
 }
 
-fn rust_generic_bindings(lists: &[SyntaxNode]) -> Option<Vec<GenericBinding>> {
-    let mut bindings = Vec::new();
+fn rust_generic_bindings(lists: &[SyntaxNode]) -> Option<GenericBindings> {
+    let mut bindings = GenericBindings::default();
     for list in lists {
         for parameter in list.children() {
             let (role, name) = match parameter.kind() {
@@ -212,17 +242,9 @@ fn rust_generic_bindings(lists: &[SyntaxNode]) -> Option<Vec<GenericBinding>> {
                 SyntaxKind::CONST_PARAM => ("const", rust_generic_name(&parameter)?),
                 _ => return None,
             };
-            if bindings
-                .iter()
-                .any(|binding: &GenericBinding| binding.name == name)
-            {
+            if !bindings.bind(name, role) {
                 return None;
             }
-            let index = bindings
-                .iter()
-                .filter(|binding| binding.role == role)
-                .count();
-            bindings.push(GenericBinding { name, role, index });
         }
     }
     Some(bindings)
@@ -280,7 +302,7 @@ fn rust_signature_parameter_list(node: &SyntaxNode) -> Option<SyntaxNode> {
 
 fn rust_return_signature(
     return_type: &SyntaxNode,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> Option<String> {
     if return_type.descendants().any(|child| {
         matches!(
@@ -336,7 +358,7 @@ fn rust_parameter_has_self_pattern(parameter: &SyntaxNode) -> bool {
 /// Extract one Rust parameter's type while omitting its pattern/name.
 fn rust_parameter_signature(
     parameter: &SyntaxNode,
-    generic_bindings: &[GenericBinding],
+    generic_bindings: &GenericBindings,
 ) -> Option<String> {
     if parameter.descendants().any(|child| {
         matches!(
@@ -614,5 +636,53 @@ mod tests {
         assert!(file.error_ranges.is_empty(), "{:?}", file.error_ranges);
         assert_eq!(file.signatures.len(), 2);
         assert_eq!(file.signatures[0].1, file.signatures[1].1);
+    }
+
+    /// What extracting signatures from a hostile file has to stay under. The
+    /// bound separates work linear in the generics from work quadratic in
+    /// them, not a quick machine from a loaded one.
+    const LINEAR_SIGNATURE_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[test]
+    fn a_function_with_very_many_generics_gets_its_signature_in_linear_time() {
+        use core::fmt::Write as _;
+
+        let count = 50_000;
+        let mut source = String::from("fn wide<");
+        for index in 0..count {
+            let _ = write!(source, "T{index}, ");
+        }
+        source.push_str("Last>(first: T0, last: Last) {}");
+
+        let started = std::time::Instant::now();
+        let file = parse(&source);
+        let elapsed = started.elapsed();
+
+        assert_eq!(file.signatures.len(), 1, "{:?}", file.error_ranges);
+        assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
+    }
+
+    #[test]
+    fn an_impl_with_many_generics_and_methods_gets_signatures_in_linear_time() {
+        use core::fmt::Write as _;
+
+        let generics = 1_000;
+        let methods = 300;
+        let mut source = String::from("impl<");
+        for index in 0..generics {
+            let _ = write!(source, "T{index}, ");
+        }
+        source.push_str("Last> Holder<Last> {\n");
+        for index in 0..methods {
+            let _ = writeln!(source, "fn m{index}(&self, a: T0, b: Last) {{}}");
+        }
+        source.push_str("}\n");
+
+        let started = std::time::Instant::now();
+        let file = parse(&source);
+        let elapsed = started.elapsed();
+
+        assert_eq!(file.signatures.len(), methods, "{:?}", file.error_ranges);
+        assert!(elapsed < LINEAR_SIGNATURE_BOUND, "parsing took {elapsed:?}");
     }
 }
