@@ -201,39 +201,73 @@ pub(super) fn resolve_wasm_source_maps(
     if artifact.format != BinaryFormat::Wasm {
         return Vec::new();
     }
-    // A module can repeat one reference in any number of custom sections, so
-    // each distinct URI is read and decoded once.
-    let mut seen = BTreeSet::new();
-    artifact
-        .source_mappings
-        .iter()
-        .filter(|mapping| seen.insert(mapping.uri.as_str()))
-        .map(|mapping| resolve_wasm_source_map(artifact_path, &mapping.uri, max_bytes))
-        .collect()
+    resolve_distinct_source_maps(artifact_path, artifact, max_bytes, load_source_map)
 }
 
-pub(super) fn resolve_wasm_source_map(
+/// Resolve each distinct map file once, however many spellings name it.
+///
+/// A module can repeat a reference, or spell one file several ways, so the
+/// canonical path inside the artifact directory is the identity: the first
+/// spelling carries the outcome and later spellings of that file add nothing.
+/// References that never reach a file are keyed by their own text.
+fn resolve_distinct_source_maps(
     artifact_path: &FilePath,
-    uri: &str,
+    artifact: &ArtifactIr,
     max_bytes: u64,
-) -> SourceMapResolution {
+    mut load: impl FnMut(&FilePath, &str, u64) -> SourceMapResolution,
+) -> Vec<SourceMapResolution> {
+    let mut seen_uris = BTreeSet::new();
+    let mut seen_files = BTreeSet::new();
+    let mut seen_reasons = BTreeSet::new();
+    let mut resolutions = Vec::new();
+    for mapping in &artifact.source_mappings {
+        let uri = mapping.uri.as_str();
+        if !seen_uris.insert(uri) {
+            continue;
+        }
+        match locate_source_map(artifact_path, uri) {
+            Ok(path) => {
+                if seen_files.insert(path.clone()) {
+                    resolutions.push(load(&path, uri, max_bytes));
+                }
+            }
+            // One row per reason: a crafted artifact cannot grow the report by
+            // naming ever more files that are not there.
+            Err(reason) => {
+                if seen_reasons.insert(reason.as_sql()) {
+                    resolutions.push(unavailable(uri, reason));
+                }
+            }
+        }
+    }
+    resolutions
+}
+
+fn unavailable(uri: &str, reason: SourceMapReason) -> SourceMapResolution {
     // The reasons come from the stored vocabulary, so what a report prints,
     // what the database accepts, and what a re-render reads back are one list.
-    let unavailable = |reason: SourceMapReason| SourceMapResolution {
+    SourceMapResolution {
         uri: uri.to_owned(),
         status: SourceMapResolutionStatus::Unavailable {
             reason: reason.as_sql(),
         },
-    };
+    }
+}
+
+/// Resolve one reference to a canonical file inside the artifact directory.
+fn locate_source_map(
+    artifact_path: &FilePath,
+    uri: &str,
+) -> std::result::Result<std::path::PathBuf, SourceMapReason> {
     if uri.starts_with("data:")
         || uri.starts_with("//")
         || uri.contains("://")
         || FilePath::new(uri).is_absolute()
     {
-        return unavailable(SourceMapReason::NonLocalReference);
+        return Err(SourceMapReason::NonLocalReference);
     }
     let Some(parent) = artifact_path.parent() else {
-        return unavailable(SourceMapReason::ArtifactParentUnavailable);
+        return Err(SourceMapReason::ArtifactParentUnavailable);
     };
     // A bare filename's parent is the empty path, not the current directory,
     // even though that is where it resolves. Left as-is, canonicalizing it
@@ -244,15 +278,21 @@ pub(super) fn resolve_wasm_source_map(
         parent
     };
     let Ok(root) = codehelion_core::paths::canonical(parent) else {
-        return unavailable(SourceMapReason::ArtifactParentUnavailable);
+        return Err(SourceMapReason::ArtifactParentUnavailable);
     };
     let Ok(path) = codehelion_core::paths::canonical(&parent.join(uri)) else {
-        return unavailable(SourceMapReason::MapNotFound);
+        return Err(SourceMapReason::MapNotFound);
     };
     if !path.starts_with(&root) {
-        return unavailable(SourceMapReason::OutsideArtifactDirectory);
+        return Err(SourceMapReason::OutsideArtifactDirectory);
     }
-    let Ok(metadata) = fs::metadata(&path) else {
+    Ok(path)
+}
+
+/// Read and decode one already-confined map file.
+fn load_source_map(path: &FilePath, uri: &str, max_bytes: u64) -> SourceMapResolution {
+    let unavailable = |reason| unavailable(uri, reason);
+    let Ok(metadata) = fs::metadata(path) else {
         return unavailable(SourceMapReason::MapNotReadable);
     };
     if !metadata.is_file() {
@@ -261,7 +301,7 @@ pub(super) fn resolve_wasm_source_map(
     if metadata.len() > max_bytes {
         return unavailable(SourceMapReason::MapExceedsSizeLimit);
     }
-    let Ok(bytes) = read_artifact_input(&path, max_bytes, "source map") else {
+    let Ok(bytes) = read_artifact_input(path, max_bytes, "source map") else {
         return unavailable(SourceMapReason::MapNotReadable);
     };
     match sourcemap::decode_slice(&bytes) {
@@ -426,5 +466,67 @@ mod tests {
 
         assert_eq!(maps.len(), 1);
         assert_eq!(source_map_locations(&maps).len(), 1);
+    }
+
+    #[test]
+    fn alias_spellings_of_one_map_file_are_decoded_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let artifact_path = directory.path().join("module.wasm");
+        fs::write(&artifact_path, b"\0asm\x01\0\0\0").unwrap();
+        fs::create_dir(directory.path().join("sub")).unwrap();
+        let body = br#"{"version":3,"sources":["src/lib.rs"],"names":[],"mappings":"YAIA"}"#;
+        fs::write(directory.path().join("app.map"), body).unwrap();
+        fs::write(directory.path().join("other.map"), body).unwrap();
+        let mut artifact = ArtifactIr::empty(BinaryFormat::Wasm, b"fixture");
+        for uri in [
+            "app.map",
+            "./app.map",
+            "sub/../app.map",
+            "./sub/../app.map",
+            "other.map",
+        ] {
+            artifact
+                .source_mappings
+                .push(codehelion_artifact::ArtifactSourceMapping {
+                    uri: uri.to_owned(),
+                });
+        }
+
+        let mut loaded = Vec::new();
+        let maps =
+            resolve_distinct_source_maps(&artifact_path, &artifact, 1024, |path, uri, max| {
+                loaded.push(path.to_owned());
+                load_source_map(path, uri, max)
+            });
+
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].uri, "app.map");
+        assert_eq!(maps[1].uri, "other.map");
+        assert_eq!(source_map_locations(&maps).len(), 2);
+    }
+
+    #[test]
+    fn references_that_reach_no_file_are_kept_once_per_reason() {
+        let directory = tempfile::tempdir().unwrap();
+        let artifact_path = directory.path().join("module.wasm");
+        fs::write(&artifact_path, b"\0asm\x01\0\0\0").unwrap();
+        let mut artifact = ArtifactIr::empty(BinaryFormat::Wasm, b"fixture");
+        let mut uris: Vec<String> = (0..500).map(|n| format!("missing-{n}.map")).collect();
+        uris.extend((0..500).map(|n| format!("https://example.invalid/{n}.map")));
+        for uri in uris {
+            artifact
+                .source_mappings
+                .push(codehelion_artifact::ArtifactSourceMapping { uri });
+        }
+
+        let maps =
+            resolve_distinct_source_maps(&artifact_path, &artifact, 1024, |path, uri, max| {
+                load_source_map(path, uri, max)
+            });
+
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[0].uri, "missing-0.map");
+        assert_eq!(maps[1].uri, "https://example.invalid/0.map");
     }
 }

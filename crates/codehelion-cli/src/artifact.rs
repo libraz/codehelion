@@ -104,7 +104,7 @@ use input::{
     untrusted_containment,
 };
 #[cfg(test)]
-use input::{input_format, parse_input_format, resolve_wasm_source_map, source_map_locations};
+use input::{input_format, parse_input_format, source_map_locations};
 #[cfg(test)]
 use output::CappedArtifactIrBuffer;
 use output::OutputReservation;

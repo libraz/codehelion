@@ -56,10 +56,18 @@ fn wasm_source_map_must_be_a_regular_file() {
     fs::write(&artifact_path, b"\0asm\x01\0\0\0").unwrap();
     fs::create_dir(directory.path().join("module.wasm.map")).unwrap();
 
-    let map = resolve_wasm_source_map(&artifact_path, "module.wasm.map", 1024);
+    let mut artifact = ArtifactIr::empty(BinaryFormat::Wasm, b"fixture");
+    artifact
+        .source_mappings
+        .push(codehelion_artifact::ArtifactSourceMapping {
+            uri: "module.wasm.map".to_owned(),
+        });
 
+    let maps = resolve_wasm_source_maps(&artifact_path, &artifact, 1024);
+
+    assert_eq!(maps.len(), 1);
     assert_eq!(
-        map.status,
+        maps[0].status,
         SourceMapResolutionStatus::Unavailable {
             reason: "map_not_readable"
         }
