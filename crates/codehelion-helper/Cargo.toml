@@ -17,10 +17,10 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["process", "signal"] }
+nix = { version = "0.32", default-features = false, features = ["process", "signal"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.31.3", default-features = false, features = ["resource"] }
+nix = { version = "0.32", default-features = false, features = ["resource"] }
 
 [lints]
 workspace = true
