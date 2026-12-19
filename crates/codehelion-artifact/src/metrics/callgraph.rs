@@ -16,14 +16,6 @@ use crate::ownership::{
 };
 use crate::{ArtifactFingerprint, ArtifactFormat, ArtifactIr, UnresolvedCall};
 
-/// Maximum independent root closures considered for shared-dependency bytes.
-///
-/// Above this limit the value is unavailable rather than reporting a number
-/// that describes a whole export table instead of a shared dependency. The
-/// limit withdraws that one value: retained sizes are a single traversal from
-/// the joined root set and do not depend on how many roots there are.
-const MAX_SHARED_DEPENDENCY_ROOTS: usize = 1024;
-
 /// Stated with every holdings answer, because absorption moves code that is
 /// not named as toolchain code into the held totals.
 const ABSORPTION_ASSUMPTION: &str = "unqualified functions whose immediate dominator is toolchain code are counted as toolchain code, except main and static initializers";
@@ -557,16 +549,7 @@ impl<'a> CallGraph<'a> {
                         .to_owned(),
                 );
             }
-            let shared_dependency_bytes = if self.roots.len() > MAX_SHARED_DEPENDENCY_ROOTS {
-                assumptions.push(format!(
-                    "shared_dependency_bytes needs at most {MAX_SHARED_DEPENDENCY_ROOTS} roots and this artifact has {}",
-                    self.roots.len()
-                ));
-                None
-            } else {
-                Some(self.shared_dependency_bytes())
-            };
-            (Some(retained_bytes), shared_dependency_bytes)
+            (Some(retained_bytes), Some(self.shared_dependency_bytes()))
         } else {
             assumptions.extend(unavailable);
             (None, None)
@@ -593,8 +576,7 @@ impl<'a> CallGraph<'a> {
     /// root joins parser-established roots, so a symbol shared by two entry
     /// points is not incorrectly retained by either one. The algorithm stores a
     /// constant amount of state per reachable symbol rather than a reachability
-    /// set per symbol. The root budget that guards shared-dependency bytes does
-    /// not apply: this is one traversal from the joined root set.
+    /// set per symbol.
     #[must_use]
     pub fn retained_sizes(&self) -> Option<Vec<RetainedSize>> {
         let tree = self.dominator_tree()?;
@@ -1140,22 +1122,19 @@ mod tests {
     }
 
     /// Shared-dependency bytes are one walk of the graph, not one walk per
-    /// root, so an artifact whose export table fills the budget still finishes
-    /// well inside the worker deadline that guards the whole report.
+    /// root, so an artifact whose every symbol is a root still finishes well
+    /// inside the worker deadline that guards the whole report.
     #[test]
-    fn shared_dependency_bytes_stay_within_the_worker_deadline_at_the_root_budget() {
+    fn shared_dependency_bytes_stay_within_the_worker_deadline_when_every_symbol_is_a_root() {
         const SYMBOLS: u64 = 60_000;
         let mut artifact = ArtifactIr::empty(ArtifactFormat::Wasm, b"input");
         artifact.symbols = (0..SYMBOLS)
             .map(|offset| symbol(offset, &[1], None))
             .collect();
-        for symbol in artifact
+        artifact
             .symbols
             .iter_mut()
-            .take(MAX_SHARED_DEPENDENCY_ROOTS)
-        {
-            symbol.exported = true;
-        }
+            .for_each(|symbol| symbol.exported = true);
         artifact.capabilities.call_graph = true;
         // Every root reaches the same tail, which is the shape that made the
         // per-root traversal quadratic.
@@ -1383,10 +1362,13 @@ mod tests {
         assert_eq!(sizes.shared_dependency_bytes, Some(3));
     }
 
-    fn artifact_with_more_roots_than_the_budget() -> ArtifactIr {
+    /// A large export table of independent roots, each reaching only itself.
+    const MANY_ROOTS: u64 = 1025;
+
+    fn artifact_with_many_roots() -> ArtifactIr {
         let mut artifact = ArtifactIr::empty(ArtifactFormat::Wasm, b"input");
-        artifact.symbols = (0..=MAX_SHARED_DEPENDENCY_ROOTS)
-            .map(|offset| symbol(u64::try_from(offset).unwrap(), &[1], None))
+        artifact.symbols = (0..MANY_ROOTS)
+            .map(|offset| symbol(offset, &[1], None))
             .collect();
         artifact
             .symbols
@@ -1396,40 +1378,39 @@ mod tests {
         artifact
     }
 
+    /// Shared-dependency bytes do not depend on how many roots there are, so a
+    /// large export table still gets a value and no root-count assumption.
     #[test]
-    fn excessive_root_count_makes_shared_dependency_sizes_unavailable() {
-        let artifact = artifact_with_more_roots_than_the_budget();
+    fn many_roots_keep_shared_dependency_sizes_available() {
+        let artifact = artifact_with_many_roots();
 
         let sizes = classify_sizes(&artifact);
 
-        assert_eq!(sizes.shared_dependency_bytes, None);
+        // Each root reaches only itself, so nothing is shared.
+        assert_eq!(sizes.shared_dependency_bytes, Some(0));
         assert!(
-            sizes.assumptions.iter().any(|assumption| {
-                assumption.contains("shared_dependency_bytes needs at most")
-                    && assumption.contains(&MAX_SHARED_DEPENDENCY_ROOTS.to_string())
-                    && assumption.contains(&(MAX_SHARED_DEPENDENCY_ROOTS + 1).to_string())
-            }),
+            !sizes
+                .assumptions
+                .iter()
+                .any(|assumption| assumption.contains("needs at most")),
             "{:?}",
             sizes.assumptions
         );
     }
 
-    /// The root budget guards one value. Retained sizes are a single traversal
-    /// from the joined root set, so a large export table does not withdraw
-    /// them, and no assumption may claim the call graph was the problem.
+    /// Retained sizes are a single traversal from the joined root set, so a
+    /// large export table does not withdraw them, and no assumption may claim
+    /// the call graph was the problem.
     #[test]
-    fn excessive_root_count_leaves_retained_sizes_available() {
-        let artifact = artifact_with_more_roots_than_the_budget();
+    fn many_roots_leave_retained_sizes_available() {
+        let artifact = artifact_with_many_roots();
 
         let sizes = classify_sizes(&artifact);
 
-        assert_eq!(
-            sizes.retained_bytes,
-            Some(u64::try_from(MAX_SHARED_DEPENDENCY_ROOTS).unwrap() + 1)
-        );
+        assert_eq!(sizes.retained_bytes, Some(MANY_ROOTS));
         assert_eq!(
             retained_sizes(&artifact).map(|retained| retained.len()),
-            Some(MAX_SHARED_DEPENDENCY_ROOTS + 1)
+            usize::try_from(MANY_ROOTS).ok()
         );
         assert!(
             !sizes
