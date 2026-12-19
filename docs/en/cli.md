@@ -148,6 +148,7 @@ codehelion artifact analyze path/to/binary --format csv  # also json, or text by
 codehelion artifact analyze path/to/binary --untrusted   # lowered size, time and memory ceilings
 codehelion artifact analyze path/to/binary --debug-file companion
 codehelion artifact analyze path/to/binary --compressed gzip --compressed brotli
+codehelion artifact analyze module.wasm --compressed brotli --compressed-without-debug
 codehelion artifact analyze path/to/binary -v        # list every extracted item and print symbol names in full
 codehelion artifact report              # render the latest saved analysis
 codehelion artifact report --analysis 1 # render a particular saved analysis
@@ -164,11 +165,17 @@ selects the slice of a universal Mach-O binary. `analyze` takes `--build-variant
 `--source-run` and `--linker-map` as source-correlation inputs. `compare` can take
 `--before-build-variant` and `--after-build-variant` to report differing build
 conditions. To record a controlled calibration from a comparison, it additionally
-needs `--source-run` and `--clone-group` together with both build-variant flags;
-`--db` is optional and defaults like every other command's.
+needs `--source-run` and `--clone-group` together with both build-variant flags.
+`compare` uses a database only for that calibration, so `--db` without them is
+refused; with them it is optional and defaults like every other command's.
+All four subcommands take `--config <file>` to use a configuration other than the
+discovered `codehelion.toml`.
 `--compressed <gzip|brotli>`, repeatable, is accepted by both `analyze` and
 `compare` and also measures the compressed size of the whole artifact; it is off by
-default, and the measurement runs inside `--timeout-seconds`. See
+default, and the measurement runs inside `--timeout-seconds`.
+`--compressed-without-debug` measures each of those sizes again with the
+WebAssembly debug sections removed; it requires `--compressed` and is refused for
+other formats. See
 [Artifact analysis](artifact-analysis.md) and [Calibration](calibration.md).
 
 ## `history`

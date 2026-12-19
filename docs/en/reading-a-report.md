@@ -15,6 +15,13 @@ A heading sometimes carries an annotation naming another group, as in
 cut of a longer one: it is reported so nothing is hidden, and it takes no place
 of its own in the ordering.
 
+A heading carries `[uneven sizes: 49-495 tokens]` when its largest member is more
+than three times the size of its smallest. The heading's `tokens` figure is
+counted from each member's full size, so in such an entry it includes code only
+one member holds, such as a long table. The JSON report is read the same way: the members
+share at most `priority.inputs.smallest_member_tokens`, and the sum of
+`members[].tokens` is not the amount of duplication.
+
 ## What the totals say
 
 ```text

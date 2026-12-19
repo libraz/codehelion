@@ -54,7 +54,7 @@ image, a WASM module measured before transport encoding — it is.
 Measure both before and after your own refactor rather than taking a ratio from
 anywhere else; nothing here re-derives one for you.
 
-`artifact analyze --compressed` measures only the whole artifact. Compressed size is not divided among symbols, stems, owners or duplicate groups, so no row of a report says how many compressed bytes a function or a duplicate costs. The output for one function depends on what precedes it, and reordering functions alone moves the total.
+`artifact analyze --compressed` measures the whole artifact, and with `--compressed-without-debug` also a WebAssembly module without its debug sections. Compressed size is not divided among symbols, stems, owners or duplicate groups, so no row of a report says how many compressed bytes a function or a duplicate costs. The output for one function depends on what precedes it, and reordering functions alone moves the total.
 
 ## Name stems follow names only
 
@@ -155,6 +155,8 @@ apart by file order, which the report states. Which of such copies is which can
 therefore change between builds, and a comparison pairs copies by content.
 Function-table entries count as roots, so on C++ builds much of the toolchain
 code is reported as shared toolchain code rather than attributed to a holder.
+For the same reason `shared_dependency_bytes`, the bytes reachable from more than
+one root, comes out large on C++ builds.
 
 ## What history cannot say about a seam
 

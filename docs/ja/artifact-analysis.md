@@ -114,6 +114,8 @@ held bytes は holder の retained size の一部です。toolchain のコード
 
 owner のラベルはレポートを描画するたびに、保存済みのシンボル名と現在の `[artifact] own` から導きます。所有者に関するものはデータベースに書き込みません。そのため `artifact report` は実行時点の設定に従い、`artifact compare` も `artifact analyze` と同じく作業ディレクトリの設定を読みます。
 
+`artifact analyze`・`artifact report`・`artifact compare`・`artifact calibration` は `--config <file>` を受け付け、見つけた `codehelion.toml` の代わりに別の設定を使います。その `[artifact] own` が owner のラベルを決め、`--db` を渡さないときはその `database` が使うデータベースを指します。artifact コマンドの `--untrusted` は上限を下げるだけで、スキャンのときのように設定の `database` を制限することはありません。
+
 ## 同一関数のコピー
 
 静的リンクされたビルドの libc 関数のように、1 つの成果物の中に名前と本体が同じ関数が複数ある場合があります。各コピーは自分の fingerprint を持つので、サイズも呼び出しグラフ上の位置もコピーごとに別です。共有される内容は JSON レポートの `content_fingerprint` が示します。呼び出し元、呼び出し先、ルート、サイズ、本体のいずれでも他のコピーと区別できないコピーはファイル内の順序で見分けられ、`identity_by_order` が付きます。`artifact compare` はコピーを fingerprint ではなく内容で対応づけます。アーカイブ内のシンボルも、メンバー全体のバイト列に依存しない `content_fingerprint` を持ちます。1 つの関数を変更しても、同じメンバー内のほかの関数の比較用識別子は変わりません。
@@ -191,6 +193,22 @@ compressed bytes (gzip, level 9, flate2 (miniz_oxide)): 209710
 
 brotli の quality 11 は gzip よりずっと遅く、この測定は `--timeout-seconds` の中で実行されます。この間にタイムアウトすると `compression` フェーズが示されます。上限を上げるか、gzip だけにしてください。
 
+WebAssembly のレポートには `debug section bytes` も出ます。デバッグ情報だけを持つ custom セクション、つまり `name`、`sourceMappingURL`、名前が `.debug` か `reloc..debug` で始まるものの、符号化したサイズです。値は各セクションのヘッダを含むので、セクション一覧の `custom` のサイズより数バイト大きくなります。この値を得るために指定するものはありません。これを記録しない版で保存した解析は、`artifact report` でもこの行を出しません。
+
+```sh
+codehelion artifact analyze module.wasm --compressed brotli --compressed-without-debug
+```
+
+は、各圧縮後サイズをこれらのセクションを除いてもう一度測り、成果物全体の行の下に出します。
+
+```text
+compressed bytes without debug sections (brotli, quality 11, window 22, brotli (rust)): 2011845
+```
+
+解析のためにシンボル名を残したビルドは、リリースビルドが取り除く名前セクションを持っています。出荷するサイズと比べられるのは、成果物全体の値ではなくこちらの値です。`dylink.0`、`producers`、`target_features` などの他のセクションは残します。source map を出荷するビルドでは `sourceMappingURL` セクションもここで除かれるので、値はその URL の長さの分だけ小さく出ます。このフラグには `--compressed` が必要で、WebAssembly でない入力は拒否します。モジュールにこれらのセクションが無いときは、値は成果物全体の値と同じで、2 回目の圧縮はしません。JSON では各 `compressed_sizes` の項目の `without_debug_sections_bytes` と、解析の `debug_section_bytes` です。CSV では `debug_section_bytes` と `compressed_bytes_without_debug_sections` の列です。
+
+2 回目の測定は 1 回目とほぼ同じだけ時間がかかり、モジュールの 2 つ目のコピーを持ちます。そのため、成果物全体の測定だけなら収まっていた `--timeout-seconds` や `--max-memory-bytes` に達することがあります。`--untrusted` では期限が 10 秒に固定され、上げることはできません。
+
 ## 2 つのビルドを比較する
 
 > **1.0 前の面です。** 文書化もテストもされていますが、約束に値するだけの実利用を経ていないため、リリース間で変わり得ます。
@@ -207,16 +225,18 @@ codehelion artifact compare before/binary after/binary
 compressed bytes (gzip, level 9, flate2 (miniz_oxide)): 209828 before, 209710 after, -118 bytes (smaller)
 ```
 
-JSON では `compressed_deltas`、CSV では `compressed-delta` のレコードです。圧縮後の差が出るのは、両側を同じアルゴリズムと設定で測ったときだけです。
+JSON では `compressed_deltas`、CSV では `compressed-delta` のレコードです。圧縮後の差が出るのは、両側を同じアルゴリズムと設定で測ったときだけです。WebAssembly のモジュールどうしは `debug section bytes` でも比べます。`--compressed-without-debug` を付けると、各圧縮後の差の下に `compressed bytes without debug sections` の差が加わります。このフラグを付けたときは、どちらかの側が WebAssembly でなければ拒否します。
 
-シンボルの差は内容でシンボルを対応づけるので、シグネチャが `foo(int)` から `foo(unsigned int)` に変わり、本体も違う関数は、異なる 2 つの名前の、削除された 1 つと追加された 1 つとして現れます。stem delta はこれを stem `foo` の下で合算します。本体の数も数えるので、3 つの実体が 1 つになったテンプレートは次のように出ます。
+シンボルの差は内容でシンボルを対応づけるので、シグネチャが `foo(int)` から `foo(unsigned int)` に変わり、本体も違う関数は、異なる 2 つの名前の、削除された 1 つと追加された 1 つとして現れます。stem delta はこれを stem `foo` の下で合算します。本体の数も数えるので、3 つの実体が 1 つになったテンプレートは、本体の数が変わらない `foo` とは別に並びます。
 
 ```text
-stem delta:
+stem delta, body count changed:
   probe<> (other): 3 -> 1 body, -608 bytes
+stem delta, same body count:
+  foo (other): 1 -> 1 body, +12 bytes
 ```
 
-行が出るのは、シンボル差のうち 2 つ以上が stem を共有するとき、または stem の本体数が変わっていずれかの側に 2 つ以上あるときです。本体数は変更されたシンボルだけでなく、各成果物の全体で数えます。バイト差はシンボル差の合計です。該当する行がなければこの節は出ません。JSON では `stem_deltas`、CSV では `stem-delta` のレコードです。
+行が出るのは、シンボル差のうち 2 つ以上が stem を共有するとき、または stem の本体数が変わっていずれかの側に 2 つ以上あるときです。本体数は変更されたシンボルだけでなく、各成果物の全体で数えます。バイト差はシンボル差の合計です。本体の数が変わった行は `stem delta, body count changed` の下に、それ以外は `stem delta, same body count` の下に並びます。どちらの節も 10 行まで並べて残りは件数だけを示し、行が無ければ節ごと出しません。JSON では `stem_deltas`、CSV では `stem-delta` のレコードで、どの行も両側の本体の数を持ちます。
 
 同じ名前で作り直された関数は内容の identity が変わるため、削除された 1 つと追加された 1 つとして記録されます。その名前が両側でちょうど 1 つのシンボルに属しているとき、2 つのエントリは互いの fingerprint を `counterpart_fingerprint` に持ちます。JSON でも CSV でも同じです。テキスト出力ではこの組を 1 行にまとめ、正味の差の大きさで他のシンボル変更と並べます。テキスト出力に並ぶのは大きい上位 20 件のシンボル変更で、残りは件数だけを示します。JSON と CSV には全エントリが入ります。
 

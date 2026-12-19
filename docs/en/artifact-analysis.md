@@ -197,6 +197,13 @@ database. `artifact report` therefore follows the configuration as it is when yo
 run it, and `artifact compare` reads the configuration in the working directory
 the same way `artifact analyze` does.
 
+`artifact analyze`, `artifact report`, `artifact compare` and `artifact calibration`
+take `--config <file>` to use a configuration other than the discovered
+`codehelion.toml`. Its `[artifact] own` sets the owner labels, and its `database`
+names the database whenever `--db` is not given. The artifact commands'
+`--untrusted` lowers ceilings only: it does not confine the configured `database`
+the way it does for a scan.
+
 ## Copies of one function
 
 Several functions of one artifact can share a name and a body, as identical libc
@@ -333,6 +340,42 @@ brotli at quality 11 is much slower than gzip, and the measurement runs inside
 `--timeout-seconds`. A timeout during it names the `compression` phase; raise the
 limit or ask for gzip only.
 
+A WebAssembly report also prints `debug section bytes`: the encoded size of the
+custom sections that carry only debugging information, which are `name`,
+`sourceMappingURL` and those whose names start with `.debug` or `reloc..debug`.
+The value includes each section's header, so it is a few bytes larger than the
+`custom` sizes in the section list. Nothing has to be asked for to get it. An
+analysis saved by a version that did not record it shows no such line in
+`artifact report`.
+
+```sh
+codehelion artifact analyze module.wasm --compressed brotli --compressed-without-debug
+```
+
+measures each compressed size a second time with those sections removed and prints
+it under the whole-artifact line:
+
+```text
+compressed bytes without debug sections (brotli, quality 11, window 22, brotli (rust)): 2011845
+```
+
+A build that keeps symbol names for analysis carries a name section that a release
+build strips, so this figure, not the whole-artifact one, is comparable with the
+size that ships. Other
+sections, `dylink.0`, `producers` and `target_features` among them, stay in. A
+build that ships a source map loses its `sourceMappingURL` section here too, so its
+figure comes out smaller by the length of that URL. The flag requires
+`--compressed`, and an input that is not WebAssembly is refused. When the module
+has none of these sections, the value equals the whole-artifact one and nothing is
+compressed twice. JSON carries it as `without_debug_sections_bytes` in each
+`compressed_sizes` entry and the analysis as `debug_section_bytes`; CSV carries
+`debug_section_bytes` and `compressed_bytes_without_debug_sections` columns.
+
+The second measurement takes about as long as the first and holds a second copy
+of the module, so it can reach `--timeout-seconds` or `--max-memory-bytes` where
+the whole-artifact measurement alone did not. Under `--untrusted` the deadline is
+held at 10 seconds and cannot be raised.
+
 ## Comparing two builds
 
 > **Pre-1.0 surface.** This is documented and tested, but has not had the real
@@ -361,24 +404,33 @@ compressed bytes (gzip, level 9, flate2 (miniz_oxide)): 209828 before, 209710 af
 
 JSON carries these as `compressed_deltas` and CSV as `compressed-delta` records.
 The compressed delta is shown only when both sides were measured with the same
-algorithm and settings.
+algorithm and settings. Two WebAssembly modules are also compared on
+`debug section bytes`, and `--compressed-without-debug` adds a
+`compressed bytes without debug sections` delta under each compressed one. With
+that flag, a comparison where either side is not WebAssembly is refused.
 
 Symbol deltas pair symbols by content, so a function whose signature changed from
 `foo(int)` to `foo(unsigned int)` with a different body appears as one removed
 symbol and one added symbol under two different names. The stem delta sums those
 under the stem `foo`, and it also counts bodies, so a template whose three
-instances became one reads:
+instances became one is listed apart from `foo`, whose number of bodies did not
+change:
 
 ```text
-stem delta:
+stem delta, body count changed:
   probe<> (other): 3 -> 1 body, -608 bytes
+stem delta, same body count:
+  foo (other): 1 -> 1 body, +12 bytes
 ```
 
 A row appears when at least two symbol deltas share a stem, or when the stem's
 number of bodies changes and either side has at least two. The bodies are counted
 over the whole of each artifact, not only over the changed symbols, and the byte
-difference is the sum of the symbol deltas. The section is omitted when there are
-no such rows; JSON carries `stem_deltas` and CSV `stem-delta` records.
+difference is the sum of the symbol deltas. Rows whose number of bodies changed
+are listed under `stem delta, body count changed`, the rest under
+`stem delta, same body count`; each section lists ten rows and counts the rest, and
+is omitted when it has no rows. JSON carries `stem_deltas` and CSV `stem-delta`
+records, with both body counts on every row.
 
 A function rebuilt under the same name has a new content identity, so it is
 recorded as one removed and one added symbol. When the name belongs to exactly one

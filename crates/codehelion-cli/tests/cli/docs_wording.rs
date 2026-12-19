@@ -1495,3 +1495,70 @@ fn documents_capped_symbol_changes_and_caller_lines() {
         );
     }
 }
+
+/// The comparison the size-first workflow runs, as one line of its code block.
+const SIZE_FIRST_COMPARISON: &str = "codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 120";
+
+#[test]
+fn the_refactoring_loop_says_how_to_start_from_the_artifact() {
+    for (document, heading) in [
+        (
+            include_str!("../../../../docs/en/refactoring-workflow.md"),
+            "## Starting from the artifact when size is the goal",
+        ),
+        (
+            include_str!("../../../../docs/ja/refactoring-workflow.md"),
+            "## サイズが目的なら成果物から始める",
+        ),
+    ] {
+        assert!(
+            document.lines().any(|line| line == heading),
+            "the refactoring loop is missing the heading {heading}"
+        );
+        assert!(
+            document.lines().any(|line| line == SIZE_FIRST_COMPARISON),
+            "the refactoring loop is missing the comparison command on a line of its own"
+        );
+        assert!(
+            document.contains("stem delta, body count changed"),
+            "the refactoring loop does not name the stems whose body count changed"
+        );
+    }
+}
+
+#[test]
+fn artifact_documents_state_the_debug_section_flag_and_the_stem_sections() {
+    for document in [
+        include_str!("../../../../docs/en/cli.md"),
+        include_str!("../../../../docs/ja/cli.md"),
+        include_str!("../../../../docs/en/artifact-analysis.md"),
+        include_str!("../../../../docs/ja/artifact-analysis.md"),
+    ] {
+        assert!(
+            document.contains("--compressed-without-debug"),
+            "an artifact document is missing --compressed-without-debug"
+        );
+    }
+    for document in [
+        include_str!("../../../../docs/en/artifact-analysis.md"),
+        include_str!("../../../../docs/ja/artifact-analysis.md"),
+    ] {
+        assert!(
+            document.contains("stem delta, body count changed"),
+            "the artifact document does not name the stems whose body count changed"
+        );
+    }
+}
+
+#[test]
+fn reading_a_report_explains_the_uneven_sizes_mark() {
+    for document in [
+        include_str!("../../../../docs/en/reading-a-report.md"),
+        include_str!("../../../../docs/ja/reading-a-report.md"),
+    ] {
+        assert!(
+            document.contains("uneven sizes"),
+            "reading a report does not explain the uneven sizes mark"
+        );
+    }
+}

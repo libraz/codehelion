@@ -89,3 +89,29 @@ measures that side, and [Limitations](limitations.md) states how wide the gap
 between the two usually is — wide enough that consolidating source duplication is
 worth doing for maintainability first, and for size only where the size ceiling is
 an uncompressed number.
+
+## Starting from the artifact when size is the goal
+
+When the goal is a smaller artifact, start from the artifact rather than from the
+scan. Compare two builds that keep their symbol names:
+
+```sh
+codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 120
+```
+
+The compressed size of a build that keeps its names includes the name section, so
+it is not the size of the binary that ships. `--compressed-without-debug` adds a
+line measured with the debug sections removed, and that line is the one to read
+as the shipped size. On a module of several megabytes the
+four brotli runs exceed the default 30-second deadline, which is why the command
+raises `--timeout-seconds`.
+
+Read `stem delta, body count changed` first. A stem listed there has more or fewer
+bodies in the artifact than before, while the source holds one copy of it, so no
+duplicate group in a scan names it; see
+[Instantiation multiplicity](artifact-analysis.md#instantiation-multiplicity).
+Search the source for the stem's name to find the call sites that instantiate it.
+
+Set `[artifact] own` in the [configuration](configuration.md#artifact) so each row
+names its owner, and growth in your own code is told apart from growth in the
+toolchain's.
