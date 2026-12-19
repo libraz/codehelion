@@ -33,3 +33,6 @@ lcov.info
 *.swp
 .idea/
 .vscode/
+
+# Local config for the ../sendaway tool.
+.sendaway.yml
