@@ -101,6 +101,8 @@ impl ArtifactBackend for WasmBackend {
         let mut ir = ArtifactIr::empty(ArtifactFormat::Wasm, bytes);
         let mut parser = Parser::new(0);
         parser.set_features(features);
+        let mut previous_end = HEADER_BYTES;
+        let mut debug_section_bytes = 0_u64;
         for payload in parser.parse_all(bytes) {
             let payload = payload.map_err(|error| malformed(error.to_string()))?;
             if let Some((id, range)) = payload.as_section() {
@@ -110,6 +112,11 @@ impl ArtifactBackend for WasmBackend {
                     size: range.end.saturating_sub(range.start),
                     executable: id == 10,
                 });
+                // Counting from the previous section's end includes the id and size.
+                if is_debug_payload(&payload) {
+                    debug_section_bytes += range.end.saturating_sub(previous_end);
+                }
+                previous_end = range.end;
             }
             match payload {
                 Payload::Version { encoding, .. } if encoding != Encoding::Module => {
@@ -321,6 +328,7 @@ impl ArtifactBackend for WasmBackend {
         ir.capabilities = self.capabilities();
         ir.capabilities.source_mapping = !ir.source_mappings.is_empty();
         ir.capabilities.debug_info_unreadable = unreadable;
+        ir.debug_section_bytes = Some(debug_section_bytes);
         Ok(ir)
     }
 
@@ -372,6 +380,77 @@ fn read_custom_section(
             }
         }
     }
+}
+
+/// Length of the magic and version that open every module.
+const HEADER_BYTES: u64 = 8;
+
+/// Whether a custom section carries only debugging information.
+///
+/// The set is the one a debug strip removes before shipping: names, the
+/// source-map URL and DWARF with its relocations. Sections a loader or linker
+/// reads, such as `dylink.0` or `target_features`, stay.
+fn is_debug_section(name: &str) -> bool {
+    name == "name"
+        || name == "sourceMappingURL"
+        || name.starts_with(".debug")
+        || name.starts_with("reloc..debug")
+}
+
+fn is_debug_payload(payload: &Payload<'_>) -> bool {
+    matches!(payload, Payload::CustomSection(section) if is_debug_section(section.name()))
+}
+
+/// The module with its debug sections removed, or `None` when it has none.
+///
+/// The header and every other section are copied in their original order
+/// without re-encoding. The result exists to be measured, not written out.
+///
+/// # Errors
+///
+/// Returns the same refusals as [`WasmBackend::parse`] for input that is not a
+/// core module, and [`ArtifactError::Malformed`] when the section stream does
+/// not decode.
+pub fn without_debug_sections(bytes: &[u8]) -> Result<Option<Vec<u8>>, ArtifactError> {
+    if !WasmBackend.detects(bytes) {
+        return Err(ArtifactError::WrongFormat {
+            expected: ArtifactFormat::Wasm,
+        });
+    }
+    if is_component(bytes) {
+        return Err(ArtifactError::Unsupported {
+            format: ArtifactFormat::Wasm,
+        });
+    }
+    let mut parser = Parser::new(0);
+    parser.set_features(accepted_features());
+    let mut kept = Vec::new();
+    let mut removed = false;
+    let mut previous_end = HEADER_BYTES;
+    for payload in parser.parse_all(bytes) {
+        let payload = payload.map_err(|error| malformed(error.to_string()))?;
+        if let Some((_, range)) = payload.as_section() {
+            if is_debug_payload(&payload) {
+                removed = true;
+            } else {
+                kept.push(previous_end..range.end);
+            }
+            previous_end = range.end;
+        }
+    }
+    if !removed {
+        return Ok(None);
+    }
+    let mut stripped = Vec::with_capacity(bytes.len());
+    for range in std::iter::once(0..HEADER_BYTES).chain(kept) {
+        let encoded = usize::try_from(range.start)
+            .ok()
+            .zip(usize::try_from(range.end).ok())
+            .and_then(|(start, end)| bytes.get(start..end))
+            .ok_or_else(|| malformed("section runs past the module".to_owned()))?;
+        stripped.extend_from_slice(encoded);
+    }
+    Ok(Some(stripped))
 }
 
 /// Whether the preamble declares the component layer rather than a module.
@@ -1789,5 +1868,191 @@ mod tests {
             "{:?}",
             metrics::CallGraph::from_ir(&artifact).size_unavailability()
         );
+    }
+
+    /// A custom section whose size is LEB128-encoded, so a payload of 128
+    /// bytes or more gets a multi-byte size.
+    fn custom_section(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut payload = vec![u8::try_from(name.len()).expect("fixture name is short")];
+        payload.extend(name.as_bytes());
+        payload.extend(data);
+        let mut encoded = vec![0];
+        let mut size = payload.len();
+        loop {
+            let low = u8::try_from(size & 0x7f).expect("seven bits fit a byte");
+            size >>= 7;
+            if size == 0 {
+                encoded.push(low);
+                break;
+            }
+            encoded.push(low | 0x80);
+        }
+        encoded.extend(payload);
+        encoded
+    }
+
+    fn custom_section_names(bytes: &[u8]) -> Vec<String> {
+        Parser::new(0)
+            .parse_all(bytes)
+            .filter_map(|payload| match payload.expect("fixture decodes") {
+                Payload::CustomSection(section) => Some(section.name().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn validates(bytes: &[u8]) -> bool {
+        Validator::new_with_features(accepted_features())
+            .validate_all(bytes)
+            .is_ok()
+    }
+
+    #[test]
+    fn debug_sections_are_the_names_source_map_url_and_dwarf() {
+        for name in [
+            "name",
+            "sourceMappingURL",
+            ".debug_info",
+            ".debug_line",
+            "reloc..debug_info",
+        ] {
+            assert!(is_debug_section(name), "{name}");
+        }
+        for name in [
+            "dylink.0",
+            "producers",
+            "target_features",
+            "external_debug_info",
+            "linking",
+            "reloc.CODE",
+            "names",
+            "debug_info",
+            "sourceMappingURL2",
+            "名前",
+        ] {
+            assert!(!is_debug_section(name), "{name}");
+        }
+    }
+
+    /// Debug sections are counted with their id and size bytes, and cutting
+    /// them leaves exactly the other sections in their original order.
+    #[test]
+    fn debug_sections_are_counted_whole_and_cut_from_a_module_that_still_validates() {
+        let [types, functions, code] = one_function_sections();
+        let dylink = custom_section("dylink.0", &[]);
+        let producers = custom_section("producers", &[0]);
+        let external = custom_section(
+            "external_debug_info",
+            &[6, b'x', b'.', b'w', b'a', b's', b'm'],
+        );
+        let names = name_section(1);
+        let dwarf = custom_section(".debug_info", &[0x5a; 200]);
+        let second_dwarf = custom_section(".debug_info", &[1, 2, 3]);
+        let relocations = custom_section("reloc..debug_info", &[0, 0, 0]);
+        let source_map = source_mapping_section(b"maps.json");
+        // The 212-byte payload needs a two-byte size.
+        assert_eq!(dwarf.len(), 1 + 2 + 212);
+        let full = module(&[
+            dylink.clone(),
+            types.clone(),
+            functions.clone(),
+            code.clone(),
+            names.clone(),
+            producers.clone(),
+            dwarf.clone(),
+            second_dwarf.clone(),
+            relocations.clone(),
+            source_map.clone(),
+            external.clone(),
+        ]);
+        let debug_bytes =
+            names.len() + dwarf.len() + second_dwarf.len() + relocations.len() + source_map.len();
+
+        let artifact = WasmBackend.parse(&full).expect("fixture parses");
+        assert_eq!(artifact.debug_section_bytes, Some(debug_bytes as u64));
+
+        let stripped = without_debug_sections(&full)
+            .expect("fixture decodes")
+            .expect("fixture has debug sections");
+        assert_eq!(stripped.len(), full.len() - debug_bytes);
+        assert_eq!(
+            stripped,
+            module(&[dylink, types, functions, code, producers, external])
+        );
+        assert!(validates(&stripped));
+        assert_eq!(
+            custom_section_names(&stripped),
+            ["dylink.0", "producers", "external_debug_info"]
+        );
+        let reparsed = WasmBackend
+            .parse(&stripped)
+            .expect("stripped module parses");
+        assert_eq!(reparsed.debug_section_bytes, Some(0));
+        assert_eq!(reparsed.symbols.len(), artifact.symbols.len());
+        assert_eq!(reparsed.symbols[0].code, artifact.symbols[0].code);
+    }
+
+    #[test]
+    fn a_module_without_debug_sections_has_nothing_to_cut() {
+        let kept = module(&[
+            section(1, &[1, 0x60, 0, 0]),
+            custom_section("producers", &[0]),
+            custom_section("reloc.CODE", &[0]),
+            custom_section("names", &[]),
+        ]);
+        for bytes in [module(&one_function_sections()), module(&[]), kept] {
+            let artifact = WasmBackend.parse(&bytes).expect("fixture parses");
+            assert_eq!(artifact.debug_section_bytes, Some(0));
+            assert_eq!(
+                without_debug_sections(&bytes).expect("fixture decodes"),
+                None
+            );
+        }
+    }
+
+    /// The decision is by name, so a `name` section whose contents do not
+    /// decode is cut like any other.
+    #[test]
+    fn a_broken_name_section_is_still_cut() {
+        let mut sections = one_function_sections().to_vec();
+        let broken = name_section(2);
+        let broken_len = broken.len() as u64;
+        sections.push(broken);
+        let damaged = module(&sections);
+
+        let artifact = WasmBackend.parse(&damaged).expect("fixture parses");
+        assert!(artifact.capabilities.debug_info_unreadable);
+        assert_eq!(artifact.debug_section_bytes, Some(broken_len));
+        let stripped = without_debug_sections(&damaged)
+            .expect("fixture decodes")
+            .expect("fixture has a debug section");
+        assert_eq!(stripped, module(&one_function_sections()));
+        assert!(validates(&stripped));
+    }
+
+    #[test]
+    fn cutting_debug_sections_refuses_what_parsing_refuses() {
+        assert!(matches!(
+            without_debug_sections(b"\x7fELF\x02\x01\x01\0"),
+            Err(ArtifactError::WrongFormat { .. })
+        ));
+        assert!(matches!(
+            without_debug_sections(&[0, 97, 115, 109, 0x0d, 0x00, 0x01, 0x00]),
+            Err(ArtifactError::Unsupported { .. })
+        ));
+        assert!(matches!(
+            without_debug_sections(b"\0asm\x01\0\0\0\x0a"),
+            Err(ArtifactError::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn formats_other_than_wasm_record_no_debug_section_bytes() {
+        let artifact = ArtifactIr::empty(ArtifactFormat::Elf, b"\x7fELF");
+        assert_eq!(artifact.debug_section_bytes, None);
+        let rendered = serde_json::to_string(&artifact).expect("IR serializes");
+        assert!(!rendered.contains("debug_section_bytes"), "{rendered}");
+        let restored: ArtifactIr = serde_json::from_str(&rendered).expect("IR reads back");
+        assert_eq!(restored, artifact);
     }
 }

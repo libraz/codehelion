@@ -228,6 +228,9 @@ pub struct ArtifactIr {
     /// Compressed lengths of the complete byte input, measured when requested.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compressed_sizes: Vec<compression::CompressedSize>,
+    /// Encoded bytes of the WebAssembly debug sections, headers included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_section_bytes: Option<u64>,
     /// Architecture selected from the parsed input, when the format exposes one.
     ///
     /// A universal Mach-O records its explicitly selected slice here. Ordinary
@@ -276,6 +279,7 @@ impl ArtifactIr {
             fingerprint: ArtifactFingerprint::from_content("artifact", bytes),
             observed_bytes: bytes.len() as u64,
             compressed_sizes: Vec::new(),
+            debug_section_bytes: None,
             architecture: None,
             skipped_architectures: Vec::new(),
             sections: Vec::new(),

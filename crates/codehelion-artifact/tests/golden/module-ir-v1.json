@@ -30,6 +30,7 @@
     216
   ],
   "observed_bytes": 67,
+  "debug_section_bytes": 20,
   "architecture": null,
   "skipped_architectures": [],
   "sections": [
