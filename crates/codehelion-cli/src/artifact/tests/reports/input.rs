@@ -71,7 +71,7 @@ fn build_variant_fingerprint_normalizes_json_whitespace_and_member_order() {
 fn input_limit_is_checked_before_reading_or_parsing() {
     let file = tempfile::NamedTempFile::new().unwrap();
     fs::write(file.path(), b"more than eight bytes").unwrap();
-    let error = inspect(file.path(), 8, None, None, None, &[], "compression").unwrap_err();
+    let error = inspect(file.path(), 8, None, None, None, &[], false, "compression").unwrap_err();
     assert!(error.to_string().contains("configured maximum of 8 bytes"));
 }
 
@@ -126,6 +126,7 @@ fn comparison_applies_the_input_format_assertion_to_both_artifacts() {
         max_memory_bytes: None,
         untrusted: false,
         compressed: Vec::new(),
+        compressed_without_debug: false,
         source_run: None,
         clone_group: None,
         config: None,
@@ -155,5 +156,112 @@ fn empty_archive_input_is_parsed_without_treating_it_as_unknown() {
         archive.archive_members.is_empty(),
         "archive members: {:?}",
         archive.archive_members
+    );
+}
+
+/// A module carrying one `sourceMappingURL` section of `url_bytes` bytes.
+fn module_with_source_map(url_bytes: u8) -> Vec<u8> {
+    let name = b"sourceMappingURL";
+    let mut module = b"\0asm\x01\0\0\0".to_vec();
+    module.push(0);
+    // Section size, then the name and the URL, each with its own length.
+    module.push(2 + 16 + url_bytes);
+    module.push(16);
+    module.extend_from_slice(name);
+    module.push(url_bytes);
+    module.extend(std::iter::repeat_n(b'u', usize::from(url_bytes)));
+    module
+}
+
+fn inspect_stripped(bytes: &[u8]) -> Result<ArtifactIr> {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), bytes).unwrap();
+    inspect(
+        file.path(),
+        1 << 20,
+        None,
+        None,
+        None,
+        &[CompressionAlgorithm::Gzip, CompressionAlgorithm::Brotli],
+        true,
+        "compression",
+    )
+}
+
+#[test]
+fn stripped_sizes_measure_the_module_without_its_debug_sections() {
+    let module = module_with_source_map(100);
+    let stripped = codehelion_artifact::wasm::without_debug_sections(&module)
+        .unwrap()
+        .expect("the source map section is cut");
+    let expected = codehelion_artifact::compression::compressed_sizes(
+        &stripped,
+        &[CompressionAlgorithm::Gzip, CompressionAlgorithm::Brotli],
+    )
+    .unwrap();
+
+    let artifact = inspect_stripped(&module).unwrap();
+
+    assert_eq!(artifact.debug_section_bytes, Some(2 + 1 + 16 + 1 + 100));
+    assert_eq!(artifact.compressed_sizes.len(), 2);
+    for (size, expected) in artifact.compressed_sizes.iter().zip(&expected) {
+        assert_eq!(size.algorithm, expected.algorithm);
+        assert_eq!(size.without_debug_sections_bytes, Some(expected.bytes));
+        assert!(expected.bytes < size.bytes, "{size:?}");
+    }
+}
+
+#[test]
+fn a_module_without_debug_sections_keeps_its_whole_length_when_stripped() {
+    let artifact = inspect_stripped(b"\0asm\x01\0\0\0").unwrap();
+
+    assert_eq!(artifact.debug_section_bytes, Some(0));
+    assert_eq!(artifact.compressed_sizes.len(), 2);
+    for size in &artifact.compressed_sizes {
+        assert_eq!(size.without_debug_sections_bytes, Some(size.bytes));
+    }
+}
+
+#[test]
+fn stripped_sizes_are_refused_for_formats_other_than_webassembly() {
+    use object::write::{Object, StandardSection};
+
+    let mut object = Object::new(
+        object::BinaryFormat::Elf,
+        object::Architecture::X86_64,
+        object::Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    object.append_section_data(text, &[0x90, 0xc3], 1);
+    let elf = object.write().unwrap();
+
+    let error = inspect_stripped(&elf).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "--compressed-without-debug is only supported for WebAssembly artifacts"
+    );
+}
+
+#[test]
+fn without_the_switch_nothing_is_stripped() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), module_with_source_map(100)).unwrap();
+    let artifact = inspect(
+        file.path(),
+        1 << 20,
+        None,
+        None,
+        None,
+        &[CompressionAlgorithm::Gzip],
+        false,
+        "compression",
+    )
+    .unwrap();
+
+    assert_eq!(artifact.debug_section_bytes, Some(120));
+    assert_eq!(
+        artifact.compressed_sizes[0].without_debug_sections_bytes,
+        None
     );
 }

@@ -85,6 +85,7 @@ pub const UNTRUSTED_ARTIFACT_MAX_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Arguments for the `artifact` subcommand.
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent CLI switches, not a state machine
 pub struct ArtifactArgs {
     /// Compiled artifact to inspect.
     pub path: PathBuf,
@@ -142,6 +143,9 @@ pub struct ArtifactArgs {
     /// Also measure the compressed size of the whole artifact with this algorithm; repeat for several.
     #[arg(long = "compressed", value_enum, action = ArgAction::Append)]
     pub compressed: Vec<CompressionChoice>,
+    /// Also measure each `--compressed` size with WebAssembly debug sections removed.
+    #[arg(long, requires = "compressed")]
+    pub compressed_without_debug: bool,
     /// JSON manifest you write describing the conditions this artifact was
     /// built under.
     ///
@@ -265,6 +269,7 @@ pub struct ArtifactCalibrationArgs {
 
 /// Arguments for `artifact compare`.
 #[derive(Debug, Clone, clap::Args, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // independent CLI switches, not a state machine
 pub struct ArtifactCompareArgs {
     /// Earlier artifact.
     pub before: PathBuf,
@@ -329,6 +334,9 @@ pub struct ArtifactCompareArgs {
     /// Also measure the compressed size of the whole artifact with this algorithm; repeat for several.
     #[arg(long = "compressed", value_enum, action = ArgAction::Append)]
     pub compressed: Vec<CompressionChoice>,
+    /// Also measure each `--compressed` size with WebAssembly debug sections removed.
+    #[arg(long, requires = "compressed")]
+    pub compressed_without_debug: bool,
     /// Source scan that produced the clone group being calibrated.
     ///
     /// Must be used with `--clone-group` and both build-variant manifests; a

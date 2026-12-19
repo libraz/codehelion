@@ -39,7 +39,8 @@ impl fmt::Display for CompressionAlgorithm {
     }
 }
 
-/// The compressed length of the complete byte input under one encoder.
+/// The compressed length of the complete byte input under one encoder, and
+/// optionally of the same input with its WebAssembly debug sections removed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompressedSize {
     /// Scheme the length was measured with.
@@ -50,6 +51,9 @@ pub struct CompressedSize {
     pub encoder: String,
     /// Length of the complete compressed stream, container framing included.
     pub bytes: u64,
+    /// The same measurement with the WebAssembly debug sections removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_debug_sections_bytes: Option<u64>,
 }
 
 /// An encoder reported a write failure while measuring.
@@ -147,6 +151,7 @@ pub fn compressed_sizes(
                 parameters: parameters_label(algorithm),
                 encoder: encoder.to_owned(),
                 bytes: length,
+                without_debug_sections_bytes: None,
             })
         })
         .collect()

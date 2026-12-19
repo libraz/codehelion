@@ -56,6 +56,7 @@ fn artifact_json_field_names_appear_in_the_shipped_schema() {
         parameters: "quality 11, window 22".to_owned(),
         encoder: "brotli (rust)".to_owned(),
         bytes: 96,
+        without_debug_sections_bytes: Some(80),
     }];
     artifact.symbols = vec![
         normalizable_symbol(10, &[1, 2], &[9]),
@@ -411,6 +412,7 @@ fn comparison_json_field_names_appear_in_the_shipped_schema() {
         parameters: "level 9".to_owned(),
         encoder: "flate2 (miniz_oxide)".to_owned(),
         bytes,
+        without_debug_sections_bytes: Some(bytes - 10),
     };
     before.compressed_sizes = vec![measured(120)];
     after.compressed_sizes = vec![measured(100)];

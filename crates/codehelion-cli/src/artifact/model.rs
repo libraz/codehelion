@@ -56,6 +56,9 @@ pub(super) struct ArtifactReport {
     pub(super) skipped_architectures: Vec<String>,
     pub(super) code_section_bytes: u64,
     pub(super) data_segment_bytes: u64,
+    /// Encoded bytes of the WebAssembly debug sections; absent for other
+    /// formats and for analyses saved before it was recorded.
+    pub(super) debug_section_bytes: Option<u64>,
     pub(super) sections: usize,
     pub(super) section_details: Vec<SectionReport>,
     pub(super) imports: usize,
@@ -222,6 +225,7 @@ impl ArtifactReport {
             skipped_architectures: artifact.skipped_architectures.clone(),
             code_section_bytes: code_section_bytes(artifact),
             data_segment_bytes: data_segment_bytes(artifact),
+            debug_section_bytes: artifact.debug_section_bytes,
             sections: artifact.sections.len(),
             section_details: section_reports(artifact),
             imports: artifact.imports.len(),

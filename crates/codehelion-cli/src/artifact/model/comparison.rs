@@ -32,6 +32,8 @@ pub(in crate::artifact) struct ArtifactComparisonReport {
     pub(in crate::artifact) code_section_delta_bytes: i128,
     /// Signed change in data segment bytes, the other half of that question.
     pub(in crate::artifact) data_segment_delta_bytes: i128,
+    /// Signed change in WebAssembly debug section bytes, when both sides have one.
+    pub(in crate::artifact) debug_section_delta_bytes: Option<i128>,
     pub(in crate::artifact) compressed_deltas: Vec<CompressedDelta>,
     pub(in crate::artifact) calibration: Option<CalibrationReport>,
     pub(in crate::artifact) symbol_changes: SymbolChanges,
@@ -78,6 +80,9 @@ pub(in crate::artifact) struct ComparisonArtifact {
     pub(in crate::artifact) code_section_bytes: u64,
     /// Data segment bytes, derived the same way for the same reason.
     pub(in crate::artifact) data_segment_bytes: u64,
+    /// Encoded bytes of the WebAssembly debug sections, as the single-artifact
+    /// report states them.
+    pub(in crate::artifact) debug_section_bytes: Option<u64>,
     pub(in crate::artifact) sizes: metrics::SizeClassification,
 }
 
@@ -302,6 +307,7 @@ impl ArtifactComparisonReport {
                 build_variant: before_variant,
                 code_section_bytes: code_section_bytes(before),
                 data_segment_bytes: data_segment_bytes(before),
+                debug_section_bytes: before.debug_section_bytes,
                 sizes: before_sizes.clone(),
             },
             after: ComparisonArtifact {
@@ -313,6 +319,7 @@ impl ArtifactComparisonReport {
                 build_variant: after_variant,
                 code_section_bytes: code_section_bytes(after),
                 data_segment_bytes: data_segment_bytes(after),
+                debug_section_bytes: after.debug_section_bytes,
                 sizes: after_sizes.clone(),
             },
             containment: None,
@@ -332,6 +339,10 @@ impl ArtifactComparisonReport {
                 data_segment_bytes(after),
                 data_segment_bytes(before),
             ),
+            debug_section_delta_bytes: after
+                .debug_section_bytes
+                .zip(before.debug_section_bytes)
+                .map(|(after, before)| difference(after, before)),
             compressed_deltas: compressed_deltas(before, after),
             calibration: None,
             symbol_changes: SymbolChanges {

@@ -152,6 +152,7 @@ fn run_direct(args: &ArtifactArgs, out: &mut impl Write) -> Result<Outcome> {
         args.debug_file.as_deref(),
         args.arch.as_deref(),
         &compression_algorithms(&args.compressed),
+        args.compressed_without_debug,
         "compression",
     )?;
     worker::set_stage("source-map correlation");
@@ -345,6 +346,7 @@ fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Ou
         None,
         args.arch.as_deref(),
         &compression_algorithms(&args.compressed),
+        args.compressed_without_debug,
         "compression before artifact",
     )?;
     worker::set_stage("parsing after artifact");
@@ -355,6 +357,7 @@ fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Ou
         None,
         args.arch.as_deref(),
         &compression_algorithms(&args.compressed),
+        args.compressed_without_debug,
         "compression after artifact",
     )?;
     let before_variant = read_build_variant(args.before_build_variant.as_deref())?;

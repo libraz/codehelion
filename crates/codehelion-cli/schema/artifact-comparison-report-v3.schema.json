@@ -27,10 +27,14 @@
       "type": "integer",
       "description": "Signed change in data segment bytes, the other half of that question."
     },
+    "debug_section_delta_bytes": {
+      "type": ["integer", "null"],
+      "description": "Signed change in WebAssembly debug section bytes; null unless both sides record them."
+    },
     "compressed_deltas": {
       "type": "array",
       "items": { "$ref": "#/$defs/compressed_delta" },
-      "description": "Compressed length of each whole artifact per requested algorithm; empty unless --compressed was given."
+      "description": "Compressed length of each whole artifact per requested algorithm, and with --compressed-without-debug also of each WebAssembly module with its debug sections removed; empty unless --compressed was given."
     },
     "calibration": { "$ref": "#/$defs/calibration" },
     "symbol_changes": { "$ref": "#/$defs/symbol_changes" },
@@ -66,6 +70,10 @@
         "data_segment_bytes": {
           "type": "integer", "minimum": 0,
           "description": "Data segment bytes, derived the same way for the same reason."
+        },
+        "debug_section_bytes": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "Encoded bytes of the WebAssembly debug sections, as the single-artifact report states them; null for other formats."
         },
         "sizes": { "$ref": "#/$defs/sizes" }
       }
@@ -250,7 +258,13 @@
         "encoder": { "type": "string" },
         "before_bytes": { "type": "integer", "minimum": 0 },
         "after_bytes": { "type": "integer", "minimum": 0 },
-        "delta_bytes": { "type": "integer" }
+        "delta_bytes": { "type": "integer" },
+        "before_without_debug_sections_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "after_without_debug_sections_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "without_debug_sections_delta_bytes": {
+          "type": ["integer", "null"],
+          "description": "Signed change with the WebAssembly debug sections removed; null unless both sides were measured that way."
+        }
       }
     },
     "duplicate_group_delta": {

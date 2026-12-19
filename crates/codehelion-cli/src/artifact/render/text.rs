@@ -38,12 +38,22 @@ pub(in crate::artifact) fn render_text(
     writeln!(out, "observed bytes: {}", report.observed_bytes)?;
     writeln!(out, "code section bytes: {}", report.code_section_bytes)?;
     writeln!(out, "data segment bytes: {}", report.data_segment_bytes)?;
+    if let Some(bytes) = report.debug_section_bytes {
+        writeln!(out, "debug section bytes: {bytes}")?;
+    }
     for size in &report.compressed_sizes {
         writeln!(
             out,
             "compressed bytes ({}, {}, {}): {}",
             size.algorithm, size.parameters, size.encoder, size.bytes
         )?;
+        if let Some(bytes) = size.without_debug_sections_bytes {
+            writeln!(
+                out,
+                "compressed bytes without debug sections ({}, {}, {}): {bytes}",
+                size.algorithm, size.parameters, size.encoder
+            )?;
+        }
     }
     if !report.compressed_sizes.is_empty() {
         writeln!(

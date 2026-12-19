@@ -111,6 +111,8 @@ pub(in crate::artifact) const ARTIFACT_CSV_HEADER: &[&str] = &[
     "normalized_duplicates",
     "call_graph",
     "dead_code_unavailable_reason",
+    "debug_section_bytes",
+    "compressed_bytes_without_debug_sections",
 ];
 
 /// The columns one kind of record in the artifact CSV carries.
@@ -185,6 +187,7 @@ pub(in crate::artifact) const RECORD_COLUMNS: &[RecordColumns] = &[
             column::NORMALIZED_DUPLICATES,
             column::CALL_GRAPH,
             column::DEAD_CODE_UNAVAILABLE_REASON,
+            column::DEBUG_SECTION_BYTES,
         ],
     },
     RecordColumns {
@@ -194,6 +197,7 @@ pub(in crate::artifact) const RECORD_COLUMNS: &[RecordColumns] = &[
             column::COMPRESSION_PARAMETERS,
             column::COMPRESSION_ENCODER,
             column::COMPRESSED_BYTES,
+            column::COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS,
         ],
     },
     RecordColumns {
@@ -606,6 +610,8 @@ pub(in crate::artifact) mod column {
     #[cfg(test)]
     pub(in crate::artifact) const CALL_GRAPH: usize = 100;
     pub(in crate::artifact) const DEAD_CODE_UNAVAILABLE_REASON: usize = 101;
+    pub(in crate::artifact) const DEBUG_SECTION_BYTES: usize = 102;
+    pub(in crate::artifact) const COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS: usize = 103;
 }
 
 /// Every comparison CSV column, in the order they are written, under the same
@@ -696,6 +702,12 @@ pub(in crate::artifact) const COMPARE_CSV_HEADER: &[&str] = &[
     "after_verified_savings_bytes",
     "after_clone_confidence",
     "after_savings_confidence",
+    "before_debug_section_bytes",
+    "after_debug_section_bytes",
+    "debug_section_delta_bytes",
+    "before_compressed_bytes_without_debug_sections",
+    "after_compressed_bytes_without_debug_sections",
+    "compressed_without_debug_sections_delta_bytes",
 ];
 
 /// Column positions in [`COMPARE_CSV_HEADER`].
@@ -752,4 +764,10 @@ pub(in crate::artifact) mod compare_column {
     pub(in crate::artifact) const AFTER_BODIES: usize = 60;
     pub(in crate::artifact) const COUNTERPART_FINGERPRINT: usize = 61;
     pub(in crate::artifact) const MAX_DEBUG_DERIVED_ITEMS: usize = 62;
+    pub(in crate::artifact) const BEFORE_DEBUG_SECTION_BYTES: usize = 85;
+    pub(in crate::artifact) const AFTER_DEBUG_SECTION_BYTES: usize = 86;
+    pub(in crate::artifact) const DEBUG_SECTION_DELTA_BYTES: usize = 87;
+    pub(in crate::artifact) const BEFORE_COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS: usize = 88;
+    pub(in crate::artifact) const AFTER_COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS: usize = 89;
+    pub(in crate::artifact) const COMPRESSED_WITHOUT_DEBUG_SECTIONS_DELTA_BYTES: usize = 90;
 }

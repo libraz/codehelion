@@ -117,6 +117,7 @@ fn report_of_every_record_kind() -> ArtifactReport {
         parameters: "level 9".to_owned(),
         encoder: "flate2 (miniz_oxide)".to_owned(),
         bytes: 40,
+        without_debug_sections_bytes: Some(32),
     }];
     report.archive_members = vec![ArchiveMemberReport {
         name: "member.o".to_owned(),

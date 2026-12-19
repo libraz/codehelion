@@ -41,6 +41,15 @@ pub(in crate::artifact) fn render_compare_csv(
         row[compare_column::BEFORE_COMPRESSED_BYTES] = delta.before_bytes.to_string();
         row[compare_column::AFTER_COMPRESSED_BYTES] = delta.after_bytes.to_string();
         row[compare_column::COMPRESSED_DELTA_BYTES] = delta.delta_bytes.to_string();
+        row[compare_column::BEFORE_COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS] = delta
+            .before_without_debug_sections_bytes
+            .map_or_else(String::new, |bytes| bytes.to_string());
+        row[compare_column::AFTER_COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS] = delta
+            .after_without_debug_sections_bytes
+            .map_or_else(String::new, |bytes| bytes.to_string());
+        row[compare_column::COMPRESSED_WITHOUT_DEBUG_SECTIONS_DELTA_BYTES] = delta
+            .without_debug_sections_delta_bytes
+            .map_or_else(String::new, |bytes| bytes.to_string());
         write_compare_csv_row(out, &row)?;
     }
     for delta in &report.symbol_deltas {
@@ -169,6 +178,18 @@ fn compare_csv_row(report: &ArtifactComparisonReport, record_type: &str) -> Vec<
     row[compare_column::BEFORE_DATA_SEGMENT_BYTES] = report.before.data_segment_bytes.to_string();
     row[compare_column::AFTER_DATA_SEGMENT_BYTES] = report.after.data_segment_bytes.to_string();
     row[compare_column::DATA_SEGMENT_DELTA_BYTES] = report.data_segment_delta_bytes.to_string();
+    // Empty rather than `unavailable`: these are absent, not withheld.
+    row[compare_column::BEFORE_DEBUG_SECTION_BYTES] = report
+        .before
+        .debug_section_bytes
+        .map_or_else(String::new, |bytes| bytes.to_string());
+    row[compare_column::AFTER_DEBUG_SECTION_BYTES] = report
+        .after
+        .debug_section_bytes
+        .map_or_else(String::new, |bytes| bytes.to_string());
+    row[compare_column::DEBUG_SECTION_DELTA_BYTES] = report
+        .debug_section_delta_bytes
+        .map_or_else(String::new, |bytes| bytes.to_string());
     row
 }
 
@@ -276,6 +297,17 @@ pub(in crate::artifact) fn render_compare_text(
         report.after.data_segment_bytes,
         signed_bytes(report.data_segment_delta_bytes, "smaller", "larger")
     )?;
+    if let (Some(before), Some(after), Some(delta)) = (
+        report.before.debug_section_bytes,
+        report.after.debug_section_bytes,
+        report.debug_section_delta_bytes,
+    ) {
+        writeln!(
+            out,
+            "debug section bytes: {before} before, {after} after, {}",
+            signed_bytes(delta, "smaller", "larger")
+        )?;
+    }
     for delta in &report.compressed_deltas {
         writeln!(
             out,
@@ -287,6 +319,20 @@ pub(in crate::artifact) fn render_compare_text(
             delta.after_bytes,
             signed_bytes(delta.delta_bytes, "smaller", "larger")
         )?;
+        if let (Some(before), Some(after), Some(stripped)) = (
+            delta.before_without_debug_sections_bytes,
+            delta.after_without_debug_sections_bytes,
+            delta.without_debug_sections_delta_bytes,
+        ) {
+            writeln!(
+                out,
+                "compressed bytes without debug sections ({}, {}, {}): {before} before, {after} after, {}",
+                delta.algorithm,
+                delta.parameters,
+                delta.encoder,
+                signed_bytes(stripped, "smaller", "larger")
+            )?;
+        }
     }
     render_ownership_deltas(&report.ownership_deltas, out)?;
     render_stem_deltas(&report.stem_deltas, out)?;

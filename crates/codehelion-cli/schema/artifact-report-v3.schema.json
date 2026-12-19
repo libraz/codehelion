@@ -41,10 +41,14 @@
     "compressed_sizes": {
       "type": "array",
       "items": { "$ref": "#/$defs/compressed_size" },
-      "description": "Compressed length of the complete artifact per requested algorithm; empty unless --compressed was given."
+      "description": "Compressed length of the complete artifact per requested algorithm, and with --compressed-without-debug also of the WebAssembly module with its debug sections removed; empty unless --compressed was given."
     },
     "code_section_bytes": { "type": "integer", "minimum": 0 },
     "data_segment_bytes": { "type": "integer", "minimum": 0 },
+    "debug_section_bytes": {
+      "type": ["integer", "null"], "minimum": 0,
+      "description": "Encoded bytes of the WebAssembly custom sections that carry only debugging information (name, sourceMappingURL, .debug*, reloc..debug*), headers included; null for other formats and for analyses saved before it was recorded."
+    },
     "symbols": {
       "type": "array",
       "items": { "$ref": "#/$defs/symbol" }
@@ -411,7 +415,11 @@
         "algorithm": { "enum": ["gzip", "brotli"] },
         "parameters": { "type": "string" },
         "encoder": { "type": "string" },
-        "bytes": { "type": "integer", "minimum": 0 }
+        "bytes": { "type": "integer", "minimum": 0 },
+        "without_debug_sections_bytes": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "The same measurement with the WebAssembly debug sections removed; null unless --compressed-without-debug was given."
+        }
       }
     },
     "retained_size": {

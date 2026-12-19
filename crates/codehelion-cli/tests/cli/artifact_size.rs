@@ -812,3 +812,661 @@ fn a_deadline_that_expires_while_compressing_names_the_compression_stage() {
         "{stderr}"
     );
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Input {
+    Elf,
+    Wasm,
+}
+
+/// The custom sections a fixture carries; every one of them is a debug section.
+#[derive(Clone, Copy, Debug)]
+enum DebugSections {
+    Empty,
+    NameOnly,
+    NameAndDwarf,
+}
+
+struct DebugRow {
+    command: Command,
+    input: Input,
+    compressed: &'static [&'static str],
+    strip: bool,
+    sections: DebugSections,
+    format: &'static str,
+}
+
+const fn debug_row(
+    command: Command,
+    input: Input,
+    compressed: &'static [&'static str],
+    strip: bool,
+    sections: DebugSections,
+    format: &'static str,
+) -> DebugRow {
+    DebugRow {
+        command,
+        input,
+        compressed,
+        strip,
+        sections,
+        format,
+    }
+}
+
+/// A pairwise cover of command, input format, algorithms, the strip switch,
+/// debug sections and output format; an ELF input carries no WebAssembly
+/// sections.
+const DEBUG_ROWS: [DebugRow; 14] = [
+    debug_row(
+        Command::Analyze,
+        Input::Elf,
+        &["gzip"],
+        false,
+        DebugSections::Empty,
+        "csv",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Wasm,
+        &["gzip"],
+        true,
+        DebugSections::NameAndDwarf,
+        "json",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Wasm,
+        &["brotli"],
+        false,
+        DebugSections::NameOnly,
+        "text",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Wasm,
+        &["brotli"],
+        true,
+        DebugSections::NameAndDwarf,
+        "csv",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Wasm,
+        &["gzip", "brotli"],
+        true,
+        DebugSections::Empty,
+        "text",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Elf,
+        &["gzip", "brotli"],
+        false,
+        DebugSections::Empty,
+        "csv",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Elf,
+        &["brotli"],
+        true,
+        DebugSections::Empty,
+        "json",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Elf,
+        &["gzip", "brotli"],
+        false,
+        DebugSections::Empty,
+        "json",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Wasm,
+        &["gzip", "brotli"],
+        true,
+        DebugSections::NameOnly,
+        "csv",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Wasm,
+        &["gzip"],
+        false,
+        DebugSections::NameOnly,
+        "json",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Elf,
+        &["gzip", "brotli"],
+        false,
+        DebugSections::Empty,
+        "text",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Wasm,
+        &["brotli"],
+        false,
+        DebugSections::NameAndDwarf,
+        "json",
+    ),
+    debug_row(
+        Command::Analyze,
+        Input::Wasm,
+        &["gzip", "brotli"],
+        true,
+        DebugSections::NameAndDwarf,
+        "text",
+    ),
+    debug_row(
+        Command::Compare,
+        Input::Wasm,
+        &["gzip"],
+        false,
+        DebugSections::NameAndDwarf,
+        "text",
+    ),
+];
+
+const STRIP_REFUSED: &str =
+    "--compressed-without-debug is only supported for WebAssembly artifacts";
+
+/// A relocatable ELF object whose one function grows with `variant`.
+fn elf_object(variant: u8) -> Vec<u8> {
+    let mut object = WriteObject::new(BinaryFormat::Elf, Architecture::X86_64, Endianness::Little);
+    let text = object.section_id(StandardSection::Text);
+    let mut body = vec![0x90; usize::from(variant) + 1];
+    body.push(0xc3);
+    let offset = object.append_section_data(text, &body, 1);
+    object.add_symbol(Symbol {
+        name: b"render".to_vec(),
+        value: offset,
+        size: u64::try_from(body.len()).expect("small body"),
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Section(text),
+        flags: SymbolFlags::None,
+    });
+    object.write().expect("write ELF fixture")
+}
+
+/// Append a custom section named `name` holding `payload`.
+fn with_custom_section(mut module: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
+    let length = 1 + name.len() + payload.len();
+    module.push(0);
+    let mut remaining = length;
+    loop {
+        let byte = u8::try_from(remaining & 0x7f).expect("seven bits");
+        remaining >>= 7;
+        if remaining == 0 {
+            module.push(byte);
+            break;
+        }
+        module.push(byte | 0x80);
+    }
+    module.push(u8::try_from(name.len()).expect("short name"));
+    module.extend_from_slice(name.as_bytes());
+    module.extend_from_slice(payload);
+    module
+}
+
+fn debug_module(sections: DebugSections, variant: u8) -> Vec<u8> {
+    let mut bytes = module(Names::Plain, variant);
+    match sections {
+        DebugSections::Empty => {
+            let (_, start, _) = *section_ranges(&bytes)
+                .last()
+                .expect("the module has a name section");
+            bytes.truncate(start);
+            bytes
+        }
+        DebugSections::NameOnly => bytes,
+        DebugSections::NameAndDwarf => with_custom_section(bytes, ".debug_info", &[0x5a; 200]),
+    }
+}
+
+/// What one side of a run should state about its debug sections.
+struct DebugSide {
+    whole: Vec<u64>,
+    debug: Option<u64>,
+    stripped: Option<Vec<u64>>,
+}
+
+/// The expected values, derived from the fixture's own section list rather
+/// than read back from the command under test.
+fn debug_side(
+    root: &Path,
+    file: &Path,
+    input: Input,
+    strip: bool,
+    algorithms: &[&str],
+) -> DebugSide {
+    let whole = measured(file, algorithms);
+    match input {
+        Input::Elf => DebugSide {
+            whole,
+            debug: None,
+            stripped: None,
+        },
+        Input::Wasm => {
+            let bytes = std::fs::read(file).expect("read the module");
+            let mut kept = bytes[..8].to_vec();
+            let mut debug = 0;
+            for (id, start, end) in section_ranges(&bytes) {
+                if id == 0 {
+                    debug += u64::try_from(end - start).expect("small section");
+                } else {
+                    kept.extend_from_slice(&bytes[start..end]);
+                }
+            }
+            let stripped =
+                strip.then(|| measured(&write_module(root, "kept.wasm", &kept), algorithms));
+            DebugSide {
+                whole,
+                debug: Some(debug),
+                stripped,
+            }
+        }
+    }
+}
+
+fn json_of(value: Option<u64>) -> Value {
+    value.map_or(Value::Null, Value::from)
+}
+
+fn csv_of(value: Option<u64>) -> String {
+    value.map_or_else(String::new, |value| value.to_string())
+}
+
+fn signed(delta: i128) -> String {
+    let noun = if delta.unsigned_abs() == 1 {
+        "byte"
+    } else {
+        "bytes"
+    };
+    format!("{delta:+} {noun} ({})", direction(delta))
+}
+
+fn stripped_of(side: &DebugSide, index: usize) -> Option<u64> {
+    side.stripped.as_ref().map(|stripped| stripped[index])
+}
+
+/// The line directly after the one starting with `prefix`.
+fn line_after<'a>(output: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut lines = output.lines();
+    lines.find(|line| line.starts_with(prefix))?;
+    lines.next()
+}
+
+fn check_debug_analysis(output: &str, format: &str, algorithms: &[&str], side: &DebugSide) {
+    match format {
+        "json" => {
+            let report: Value = serde_json::from_str(output).expect("json report");
+            assert_eq!(
+                report["debug_section_bytes"],
+                json_of(side.debug),
+                "{output}"
+            );
+            let entries = report["compressed_sizes"].as_array().expect("array");
+            assert_eq!(entries.len(), algorithms.len(), "{output}");
+            for (index, entry) in entries.iter().enumerate() {
+                assert_eq!(
+                    entry["without_debug_sections_bytes"],
+                    json_of(stripped_of(side, index)),
+                    "{output}"
+                );
+            }
+        }
+        "text" => {
+            let debug: Vec<&str> = output
+                .lines()
+                .filter(|line| line.starts_with("debug section bytes"))
+                .collect();
+            match side.debug {
+                Some(bytes) => {
+                    let line = format!("debug section bytes: {bytes}");
+                    assert_eq!(debug, [line.as_str()], "{output}");
+                    assert_eq!(
+                        line_after(output, "data segment bytes:"),
+                        Some(line.as_str())
+                    );
+                }
+                None => assert!(debug.is_empty(), "{output}"),
+            }
+            let stripped = output
+                .lines()
+                .filter(|line| line.starts_with("compressed bytes without debug sections"))
+                .count();
+            assert_eq!(
+                stripped,
+                side.stripped.as_ref().map_or(0, Vec::len),
+                "{output}"
+            );
+            for (index, name) in algorithms.iter().enumerate() {
+                let spelling = spelling(name);
+                let label = format!(
+                    "({}, {}, {})",
+                    spelling.algorithm, spelling.parameters, spelling.encoder
+                );
+                if let Some(bytes) = stripped_of(side, index) {
+                    let pair = format!(
+                        "compressed bytes {label}: {}\ncompressed bytes without debug sections {label}: {bytes}\n",
+                        side.whole[index]
+                    );
+                    assert!(output.contains(&pair), "{output}");
+                }
+            }
+        }
+        "csv" => {
+            let summary = csv_records(output, "summary");
+            assert_eq!(
+                summary[0]["debug_section_bytes"],
+                csv_of(side.debug),
+                "{output}"
+            );
+            let records = csv_records(output, "compressed-size");
+            assert_eq!(records.len(), algorithms.len(), "{output}");
+            for (index, record) in records.iter().enumerate() {
+                assert_eq!(
+                    record["compressed_bytes_without_debug_sections"],
+                    csv_of(stripped_of(side, index)),
+                    "{output}"
+                );
+            }
+        }
+        other => panic!("unknown format {other}"),
+    }
+}
+
+fn delta_of(before: Option<u64>, after: Option<u64>) -> Option<i128> {
+    Some(i128::from(after?) - i128::from(before?))
+}
+
+/// The comparison's text lines: each stated only when both sides have a value.
+fn check_debug_comparison_text(
+    output: &str,
+    algorithms: &[&str],
+    before: &DebugSide,
+    after: &DebugSide,
+) {
+    let debug_delta = delta_of(before.debug, after.debug);
+    let debug: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("debug section bytes"))
+        .collect();
+    match (before.debug, after.debug, debug_delta) {
+        (Some(earlier), Some(later), Some(delta)) => {
+            let line = format!(
+                "debug section bytes: {earlier} before, {later} after, {}",
+                signed(delta)
+            );
+            assert_eq!(debug, [line.as_str()], "{output}");
+            assert_eq!(
+                line_after(output, "data segment bytes:"),
+                Some(line.as_str())
+            );
+        }
+        _ => assert!(debug.is_empty(), "{output}"),
+    }
+    let mut stated = 0;
+    for (index, name) in algorithms.iter().enumerate() {
+        let spelling = spelling(name);
+        let label = format!(
+            "({}, {}, {})",
+            spelling.algorithm, spelling.parameters, spelling.encoder
+        );
+        let (earlier, later) = (stripped_of(before, index), stripped_of(after, index));
+        if let (Some(earlier), Some(later), Some(delta)) =
+            (earlier, later, delta_of(earlier, later))
+        {
+            let whole = i128::from(after.whole[index]) - i128::from(before.whole[index]);
+            let pair = format!(
+                "compressed bytes {label}: {} before, {} after, {}\ncompressed bytes without debug sections {label}: {earlier} before, {later} after, {}\n",
+                before.whole[index],
+                after.whole[index],
+                signed(whole),
+                signed(delta)
+            );
+            assert!(output.contains(&pair), "{output}");
+            stated += 1;
+        }
+    }
+    let stripped = output
+        .lines()
+        .filter(|line| line.starts_with("compressed bytes without debug sections"))
+        .count();
+    assert_eq!(stripped, stated, "{output}");
+}
+
+fn check_debug_comparison(
+    output: &str,
+    format: &str,
+    algorithms: &[&str],
+    before: &DebugSide,
+    after: &DebugSide,
+) {
+    let debug_delta = delta_of(before.debug, after.debug);
+    match format {
+        "json" => {
+            let report: Value = serde_json::from_str(output).expect("json report");
+            assert_eq!(
+                report["before"]["debug_section_bytes"],
+                json_of(before.debug)
+            );
+            assert_eq!(report["after"]["debug_section_bytes"], json_of(after.debug));
+            assert_eq!(
+                report["debug_section_delta_bytes"],
+                debug_delta.map_or(Value::Null, |delta| Value::from(
+                    i64::try_from(delta).unwrap()
+                )),
+                "{output}"
+            );
+            let entries = report["compressed_deltas"].as_array().expect("array");
+            assert_eq!(entries.len(), algorithms.len(), "{output}");
+            for (index, entry) in entries.iter().enumerate() {
+                let (earlier, later) = (stripped_of(before, index), stripped_of(after, index));
+                assert_eq!(
+                    entry["before_without_debug_sections_bytes"],
+                    json_of(earlier)
+                );
+                assert_eq!(entry["after_without_debug_sections_bytes"], json_of(later));
+                assert_eq!(
+                    entry["without_debug_sections_delta_bytes"],
+                    delta_of(earlier, later).map_or(Value::Null, |delta| Value::from(
+                        i64::try_from(delta).unwrap()
+                    )),
+                    "{output}"
+                );
+            }
+        }
+        "text" => check_debug_comparison_text(output, algorithms, before, after),
+        "csv" => {
+            for record in csv_records(output, "summary") {
+                assert_eq!(record["before_debug_section_bytes"], csv_of(before.debug));
+                assert_eq!(record["after_debug_section_bytes"], csv_of(after.debug));
+                assert_eq!(
+                    record["debug_section_delta_bytes"],
+                    debug_delta.map_or_else(String::new, |delta| delta.to_string())
+                );
+            }
+            let records = csv_records(output, "compressed-delta");
+            assert_eq!(records.len(), algorithms.len(), "{output}");
+            for (index, record) in records.iter().enumerate() {
+                let (earlier, later) = (stripped_of(before, index), stripped_of(after, index));
+                assert_eq!(
+                    record["before_compressed_bytes_without_debug_sections"],
+                    csv_of(earlier)
+                );
+                assert_eq!(
+                    record["after_compressed_bytes_without_debug_sections"],
+                    csv_of(later)
+                );
+                assert_eq!(
+                    record["compressed_without_debug_sections_delta_bytes"],
+                    delta_of(earlier, later).map_or_else(String::new, |delta| delta.to_string())
+                );
+            }
+        }
+        other => panic!("unknown format {other}"),
+    }
+}
+
+fn debug_fixture(root: &Path, input: Input, sections: DebugSections, variant: u8) -> PathBuf {
+    match input {
+        Input::Elf => write_module(root, &format!("side{variant}.o"), &elf_object(variant)),
+        Input::Wasm => write_module(
+            root,
+            &format!("side{variant}.wasm"),
+            &debug_module(sections, variant),
+        ),
+    }
+}
+
+#[test]
+fn debug_sections_are_reported_by_analyze_and_compare() {
+    for (number, row) in DEBUG_ROWS.iter().enumerate() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let root = directory.path();
+        let context = format!(
+            "row {}: {:?}",
+            number + 1,
+            (
+                row.command,
+                row.input,
+                row.compressed,
+                row.strip,
+                row.sections,
+                row.format
+            )
+        );
+        let first = debug_fixture(root, row.input, row.sections, 0);
+        let mut flags = compressed_flags(row.compressed);
+        if row.strip {
+            flags.push("--compressed-without-debug".to_owned());
+        }
+        flags.extend(["--format".to_owned(), row.format.to_owned()]);
+        let database = root.join("audit.db");
+        let first_arg = first.to_str().expect("path");
+        let compare = matches!(row.command, Command::Compare);
+        let output = if compare {
+            let second = debug_fixture(root, row.input, row.sections, 1);
+            let mut args = vec![
+                "artifact",
+                "compare",
+                first_arg,
+                second.to_str().expect("path"),
+            ];
+            args.extend(flags.iter().map(String::as_str));
+            run(root, &args)
+        } else {
+            run(
+                root,
+                &analyze_args(first_arg, database.to_str().expect("path"), &flags),
+            )
+        };
+        if row.strip && matches!(row.input, Input::Elf) {
+            assert!(!output.status.success(), "{context}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(STRIP_REFUSED),
+                "{context}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            continue;
+        }
+        let stdout = stdout_of(&output);
+        let before = debug_side(root, &first, row.input, row.strip, row.compressed);
+        if compare {
+            let second = debug_fixture(root, row.input, row.sections, 1);
+            let after = debug_side(root, &second, row.input, row.strip, row.compressed);
+            check_debug_comparison(&stdout, row.format, row.compressed, &before, &after);
+        } else {
+            check_debug_analysis(&stdout, row.format, row.compressed, &before);
+        }
+    }
+}
+
+#[test]
+fn stripping_debug_sections_needs_a_compressed_measurement() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let root = directory.path();
+    let first = write_module(
+        root,
+        "first.wasm",
+        &debug_module(DebugSections::NameOnly, 0),
+    );
+    let second = write_module(
+        root,
+        "second.wasm",
+        &debug_module(DebugSections::NameOnly, 1),
+    );
+    let database = root.join("audit.db");
+    let (first, second, database) = (
+        first.to_str().expect("path"),
+        second.to_str().expect("path"),
+        database.to_str().expect("path"),
+    );
+    for args in [
+        vec![
+            "artifact",
+            "analyze",
+            first,
+            "--db",
+            database,
+            "--compressed-without-debug",
+        ],
+        vec![
+            "artifact",
+            "compare",
+            first,
+            second,
+            "--compressed-without-debug",
+        ],
+    ] {
+        let output = run(root, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("required arguments were not provided"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--compressed"), "{stderr}");
+    }
+}
+
+#[test]
+fn stripping_debug_sections_is_refused_when_either_side_is_not_wasm() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let root = directory.path();
+    let module = write_module(
+        root,
+        "module.wasm",
+        &debug_module(DebugSections::NameOnly, 0),
+    );
+    let object = write_module(root, "object.o", &elf_object(0));
+    let (module, object) = (
+        module.to_str().expect("path"),
+        object.to_str().expect("path"),
+    );
+    for (before, after) in [(module, object), (object, module)] {
+        let output = run(
+            root,
+            &[
+                "artifact",
+                "compare",
+                before,
+                after,
+                "--compressed",
+                "gzip",
+                "--compressed-without-debug",
+            ],
+        );
+        assert!(!output.status.success(), "{before} {after}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(STRIP_REFUSED), "{stderr}");
+    }
+}

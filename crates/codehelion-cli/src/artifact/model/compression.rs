@@ -12,6 +12,8 @@ pub(in crate::artifact) struct CompressedSizeReport {
     pub(in crate::artifact) parameters: String,
     pub(in crate::artifact) encoder: String,
     pub(in crate::artifact) bytes: u64,
+    /// The same measurement with the WebAssembly debug sections removed.
+    pub(in crate::artifact) without_debug_sections_bytes: Option<u64>,
 }
 
 /// One encoder setting measured on both artifacts of a comparison.
@@ -23,6 +25,10 @@ pub(in crate::artifact) struct CompressedDelta {
     pub(in crate::artifact) before_bytes: u64,
     pub(in crate::artifact) after_bytes: u64,
     pub(in crate::artifact) delta_bytes: i128,
+    pub(in crate::artifact) before_without_debug_sections_bytes: Option<u64>,
+    pub(in crate::artifact) after_without_debug_sections_bytes: Option<u64>,
+    /// Stated only when both sides were measured without debug sections.
+    pub(in crate::artifact) without_debug_sections_delta_bytes: Option<i128>,
 }
 
 /// The sizes recorded with the analysis, in the order they were measured.
@@ -35,6 +41,7 @@ pub(in crate::artifact) fn compressed_sizes_of(artifact: &ArtifactIr) -> Vec<Com
             parameters: size.parameters.clone(),
             encoder: size.encoder.clone(),
             bytes: size.bytes,
+            without_debug_sections_bytes: size.without_debug_sections_bytes,
         })
         .collect()
 }
@@ -64,6 +71,12 @@ pub(in crate::artifact) fn compressed_deltas(
                 before_bytes: earlier.bytes,
                 after_bytes: later.bytes,
                 delta_bytes: difference(later.bytes, earlier.bytes),
+                before_without_debug_sections_bytes: earlier.without_debug_sections_bytes,
+                after_without_debug_sections_bytes: later.without_debug_sections_bytes,
+                without_debug_sections_delta_bytes: later
+                    .without_debug_sections_bytes
+                    .zip(earlier.without_debug_sections_bytes)
+                    .map(|(after, before)| difference(after, before)),
             })
         })
         .collect();

@@ -430,6 +430,7 @@ fn text_places_compressed_sizes_between_data_segments_and_section_sizes() {
         parameters: "level 9".to_owned(),
         encoder: "flate2 (miniz_oxide)".to_owned(),
         bytes: 20,
+        without_debug_sections_bytes: None,
     }];
     let report = ArtifactReport::from_ir(FilePath::new("fixture.so"), &artifact, None, None);
     let text = rendered_text(&report, false);
@@ -745,4 +746,20 @@ fn shared_entries_list_each_caller_on_its_own_line() {
         .position(|line| line.starts_with(&entry))
         .unwrap_or_else(|| unreachable!("missing {entry:?} in\n{text}"));
     assert!(!lines[at + 1].starts_with("      "), "{text}");
+}
+
+/// Debug sections are measured for WebAssembly only; another format states
+/// nothing rather than a zero.
+#[test]
+fn an_elf_report_states_no_debug_section_bytes() {
+    let artifact = ArtifactIr::empty(BinaryFormat::Elf, b"fixture");
+    let report = ArtifactReport::from_ir(FilePath::new("fixture.so"), &artifact, None, None);
+    let mut text = Vec::new();
+
+    render_text(&report, false, &mut text).unwrap();
+
+    let text = String::from_utf8(text).unwrap();
+    assert!(!text.contains("debug section bytes"), "{text}");
+    let json = serde_json::to_value(&report).unwrap();
+    assert!(json["debug_section_bytes"].is_null(), "{json}");
 }

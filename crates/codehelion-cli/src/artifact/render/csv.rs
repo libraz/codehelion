@@ -47,6 +47,10 @@ pub(in crate::artifact) fn render_csv(report: &ArtifactReport, out: &mut impl Wr
         correlation.map_or_else(String::new, |value| value.unmapped_symbols.to_string());
     summary[column::CODE_SECTION_BYTES] = report.code_section_bytes.to_string();
     summary[column::DATA_SEGMENT_BYTES] = report.data_segment_bytes.to_string();
+    // Absent for other formats and older analyses, which is not `unavailable`.
+    summary[column::DEBUG_SECTION_BYTES] = report
+        .debug_section_bytes
+        .map_or_else(String::new, |bytes| bytes.to_string());
     summary[column::CLONE_CONFIDENCE] = format!("{:?}", report.sizes.clone_confidence);
     summary[column::SAVINGS_CONFIDENCE] = format!("{:?}", report.sizes.savings_confidence);
     summary[column::ARTIFACT_SYMBOLS] = report.symbols.len().to_string();
@@ -57,6 +61,9 @@ pub(in crate::artifact) fn render_csv(report: &ArtifactReport, out: &mut impl Wr
         row[column::COMPRESSION_PARAMETERS] = csv(&size.parameters);
         row[column::COMPRESSION_ENCODER] = csv(&size.encoder);
         row[column::COMPRESSED_BYTES] = size.bytes.to_string();
+        row[column::COMPRESSED_BYTES_WITHOUT_DEBUG_SECTIONS] = size
+            .without_debug_sections_bytes
+            .map_or_else(String::new, |bytes| bytes.to_string());
         write_artifact_csv_row(out, &row)?;
     }
     for symbol in &report.symbols {

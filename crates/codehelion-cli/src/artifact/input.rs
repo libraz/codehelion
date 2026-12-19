@@ -70,6 +70,7 @@ pub(super) fn untrusted_ceilings(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // Each input is a separate command-line choice.
 pub(super) fn inspect(
     path: &std::path::Path,
     max_bytes: u64,
@@ -77,6 +78,7 @@ pub(super) fn inspect(
     debug_file: Option<&std::path::Path>,
     architecture: Option<&str>,
     compression: &[CompressionAlgorithm],
+    without_debug: bool,
     compression_stage: &str,
 ) -> Result<ArtifactIr> {
     // A ceiling on the bytes an artifact may be read from is a ceiling on the
@@ -120,10 +122,27 @@ pub(super) fn inspect(
         }
         Err(error) => return Err(error),
     };
+    if without_debug && artifact.format != BinaryFormat::Wasm {
+        bail!("--compressed-without-debug is only supported for WebAssembly artifacts");
+    }
     // Measured here because the bytes are not kept past this function.
     if !compression.is_empty() {
         super::worker::set_stage(compression_stage);
         artifact.compressed_sizes = compressed_sizes(&bytes, compression)?;
+        if without_debug {
+            // A module with no debug section keeps its whole-artifact length.
+            let stripped = codehelion_artifact::wasm::without_debug_sections(&bytes)?
+                .map(|stripped| compressed_sizes(&stripped, compression))
+                .transpose()?;
+            for size in &mut artifact.compressed_sizes {
+                let measured = stripped
+                    .iter()
+                    .flatten()
+                    .find(|stripped| stripped.algorithm == size.algorithm)
+                    .map_or(size.bytes, |stripped| stripped.bytes);
+                size.without_debug_sections_bytes = Some(measured);
+            }
+        }
     }
     Ok(artifact)
 }

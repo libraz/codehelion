@@ -469,3 +469,126 @@ fn an_analysis_recorded_with_shared_fingerprints_replays_with_retained_sizes_wit
         "{text}"
     );
 }
+
+/// Record `ir_json` as an analysis of the fixture, returning its id.
+fn recorded(
+    database: &std::path::Path,
+    artifact: &codehelion_artifact::ArtifactIr,
+    ir_json: &str,
+) -> String {
+    Store::open(database)
+        .expect("open the audit database")
+        .record_artifact_analysis(&ArtifactAnalysisSnapshot {
+            schema_version: &artifact.schema_version,
+            path: "module.wasm",
+            format: artifact.format.name(),
+            content_fingerprint: artifact.fingerprint.as_bytes(),
+            observed_bytes: artifact.observed_bytes,
+            ir_json,
+            build_variant_manifest_path: None,
+            build_variant_fingerprint: None,
+            started_at: "2026-08-01T00:00:00Z",
+            finished_at: "2026-08-01T00:00:01Z",
+            symbols: &[],
+            source_maps: &[],
+            containment: None,
+            mappings: &[],
+            unmapped_symbols: &[],
+            unmapped_sources: &[],
+            correlation: None,
+            clone_group_savings: &[],
+        })
+        .expect("record the analysis")
+        .to_string()
+}
+
+/// The fixture's one `sourceMappingURL` section, id and size byte included.
+const FIXTURE_DEBUG_SECTION_BYTES: &str = "34";
+
+/// A saved analysis restates the debug section bytes and the stripped sizes it
+/// measured; one recorded before either existed renders without them.
+#[test]
+fn an_analysis_recorded_before_debug_sections_were_measured_replays_without_them() {
+    let directory = fixture_directory();
+    let flags = ["--compressed", "gzip", "--compressed-without-debug"];
+    for format in FORMATS {
+        let (live, replayed) = analyzed_and_replayed(directory.path(), format, &flags);
+        assert_eq!(live, replayed, "{format}");
+    }
+    let (_, text) = analyzed_and_replayed(directory.path(), "text", &flags);
+    assert!(
+        text.contains(&format!(
+            "\ndebug section bytes: {FIXTURE_DEBUG_SECTION_BYTES}\n"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\ncompressed bytes without debug sections (gzip, level 9, flate2 (miniz_oxide)): "
+        ),
+        "{text}"
+    );
+    let (_, csv) = analyzed_and_replayed(directory.path(), "csv", &flags);
+    let summary = csv
+        .lines()
+        .find(|line| line.starts_with("summary,"))
+        .expect("summary record");
+    assert!(
+        summary.ends_with(&format!(",{FIXTURE_DEBUG_SECTION_BYTES},")),
+        "{summary}"
+    );
+
+    let bytes = std::fs::read(directory.path().join("module.wasm")).expect("read wasm fixture");
+    let mut artifact = WasmBackend.parse(&bytes).expect("parse the WASM fixture");
+    artifact.compressed_sizes = codehelion_artifact::compression::compressed_sizes(
+        &bytes,
+        &[codehelion_artifact::compression::CompressionAlgorithm::Gzip],
+    )
+    .expect("measure the fixture");
+    let mut ir = serde_json::to_value(&artifact).expect("serialize the artifact IR");
+    assert!(
+        ir.as_object_mut()
+            .expect("an IR object")
+            .remove("debug_section_bytes")
+            .is_some(),
+        "the parsed IR records the debug section bytes"
+    );
+    assert!(
+        ir["compressed_sizes"][0]
+            .get("without_debug_sections_bytes")
+            .is_none()
+    );
+    let database = directory.path().join("before-debug.sqlite");
+    let analysis_id = recorded(&database, &artifact, &ir.to_string());
+    let rendered = |format: &str| {
+        stdout_of(
+            cmd()
+                .args(["artifact", "report", "--format", format, "--analysis"])
+                .arg(&analysis_id)
+                .arg("--db")
+                .arg(&database)
+                .assert(),
+        )
+    };
+
+    let text = rendered("text");
+    assert!(text.contains("compressed bytes (gzip, level 9"), "{text}");
+    assert!(!text.contains("debug section bytes"), "{text}");
+    assert!(!text.contains("without debug sections"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&rendered("json")).expect("valid JSON");
+    assert!(json["debug_section_bytes"].is_null(), "{json}");
+    assert!(
+        json["compressed_sizes"][0]["without_debug_sections_bytes"].is_null(),
+        "{json}"
+    );
+    // The two columns are the last of each record that can fill them.
+    let csv = rendered("csv");
+    for record_type in ["summary,", "compressed-size,"] {
+        let records: Vec<&str> = csv
+            .lines()
+            .filter(|line| line.starts_with(record_type))
+            .collect();
+        assert_eq!(records.len(), 1, "{csv}");
+        assert!(records[0].ends_with(",,"), "{}", records[0]);
+    }
+}

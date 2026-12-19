@@ -189,6 +189,7 @@ fn calibration_request(
         max_memory_bytes: None,
         untrusted: false,
         compressed: Vec::new(),
+        compressed_without_debug: false,
         source_run,
         clone_group: clone_group.map(ToOwned::to_owned),
         config: None,
