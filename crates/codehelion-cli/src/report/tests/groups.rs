@@ -730,3 +730,77 @@ fn identifier_floor_names_no_threshold_when_the_mode_measured_none() {
         "{rendered}"
     );
 }
+
+/// The sample report with the listed group's member sizes set.
+fn with_member_sizes(smallest: u64, largest: u64) -> Report {
+    let mut report = sample_report();
+    let inputs = &mut report.groups[0].priority.inputs;
+    inputs.smallest_member_tokens = smallest;
+    inputs.largest_member_tokens = largest;
+    report
+}
+
+/// The heading line of the entry whose heading carries `needle`.
+fn heading_with<'a>(text: &'a str, needle: &str) -> Option<&'a str> {
+    text.lines().find(|line| line.contains(needle))
+}
+
+#[test]
+fn a_heading_says_when_one_member_is_far_larger_than_another() {
+    let text = rendered(&with_member_sizes(49, 495), TextOptions::default());
+    assert!(
+        heading_with(&text, " #1  ")
+            .is_some_and(|line| line.contains("[uneven sizes: 49-495 tokens]")),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_uneven_sizes_mark_starts_past_three_times_the_smallest_member() {
+    let exact = rendered(&with_member_sizes(50, 150), TextOptions::default());
+    assert!(!exact.contains("[uneven sizes"), "{exact}");
+    let past = rendered(&with_member_sizes(50, 151), TextOptions::default());
+    assert!(past.contains("[uneven sizes: 50-151 tokens]"), "{past}");
+}
+
+#[test]
+fn the_uneven_sizes_mark_follows_the_cut_and_precedes_the_ranking_cause() {
+    let mut report = with_member_sizes(49, 495);
+    let group = &mut report.groups[0];
+    group.split_pair = true;
+    group.narrower_cut_of = Some("0c".repeat(16));
+    group.test_code = true;
+    let text = rendered(&report, TextOptions::default());
+    let heading = heading_with(&text, "[uneven sizes").unwrap_or_default();
+    let order: Vec<Option<usize>> = [
+        "[pair no group holds]",
+        "[narrower cut of ",
+        "[uneven sizes: 49-495 tokens]",
+        "[test code]",
+    ]
+    .iter()
+    .map(|mark| heading.find(mark))
+    .collect();
+    assert!(order.iter().all(Option::is_some), "{text}");
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+}
+
+#[test]
+fn a_suppressed_entry_carries_the_uneven_sizes_mark_too() {
+    let mut report = sample_report();
+    let inputs = &mut report.groups[1].priority.inputs;
+    inputs.smallest_member_tokens = 10;
+    inputs.largest_member_tokens = 40;
+    let text = rendered(
+        &report,
+        TextOptions {
+            show_suppressed: true,
+            ..TextOptions::default()
+        },
+    );
+    assert!(
+        heading_with(&text, "[suppressed: ")
+            .is_some_and(|line| line.contains("[uneven sizes: 10-40 tokens] [suppressed: ")),
+        "{text}"
+    );
+}

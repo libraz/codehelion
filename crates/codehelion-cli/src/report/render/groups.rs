@@ -351,6 +351,9 @@ pub(super) fn group_kind(group: &Group, decoration: Decoration) -> String {
     )
 }
 
+/// Largest ratio of member sizes a heading states without comment.
+const UNEVEN_SIZE_RATIO: u64 = 3;
+
 /// The bracketed qualifications on a group's heading: why it is ranked where
 /// it is, and where it stands against the baseline.
 pub(super) fn group_markers(group: &Group, opts: TextOptions, palette: &Palette) -> String {
@@ -387,7 +390,25 @@ pub(super) fn group_markers(group: &Group, opts: TextOptions, palette: &Palette)
                 palette.yellow(&format!("[narrower cut of {}]", opts.id(wider)))
             )
         });
-    format!("{}{overlap}{cut}{marker}", baseline_marker(group, palette))
+    // Marks an entry whose largest member is over three times its smallest.
+    let inputs = &group.priority.inputs;
+    let uneven = if inputs.largest_member_tokens
+        > UNEVEN_SIZE_RATIO.saturating_mul(inputs.smallest_member_tokens)
+    {
+        format!(
+            " {}",
+            palette.yellow(&format!(
+                "[uneven sizes: {}-{} tokens]",
+                inputs.smallest_member_tokens, inputs.largest_member_tokens
+            ))
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{}{overlap}{cut}{uneven}{marker}",
+        baseline_marker(group, palette)
+    )
 }
 
 /// The occurrences one group writes, canonical first.
