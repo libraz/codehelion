@@ -407,7 +407,7 @@ fn text_places_the_stem_sections_after_the_ownership_tables() {
     );
     let text = rendered_compare_text(&comparison);
     let owners = text.find("ownership delta:").unwrap();
-    let stems = text.find("stem delta:").unwrap();
+    let stems = text.find("stem delta, body count changed:").unwrap();
     let assumption = text.find("assumption:").unwrap();
     assert!(owners < stems && stems < assumption, "{text}");
 }

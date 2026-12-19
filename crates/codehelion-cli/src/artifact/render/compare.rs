@@ -491,13 +491,23 @@ fn render_ownership_deltas(deltas: &OwnershipDeltaReport, out: &mut impl Write) 
     Ok(())
 }
 
-/// The stems whose bodies changed in number, with the bytes they moved.
-/// Nothing is written while there are none.
+/// The stem deltas in two sections: stems whose number of bodies changed,
+/// then stems that kept it. Each keeps the model's order and its own cap,
+/// and a section without rows is not written.
 fn render_stem_deltas(deltas: &[StemDelta], out: &mut impl Write) -> Result<()> {
+    let (changed, same): (Vec<&StemDelta>, Vec<&StemDelta>) = deltas
+        .iter()
+        .partition(|delta| delta.before_bodies != delta.after_bodies);
+    render_stem_section("stem delta, body count changed:", &changed, out)?;
+    render_stem_section("stem delta, same body count:", &same, out)
+}
+
+/// One stem delta section under `heading`; nothing while `deltas` is empty.
+fn render_stem_section(heading: &str, deltas: &[&StemDelta], out: &mut impl Write) -> Result<()> {
     if deltas.is_empty() {
         return Ok(());
     }
-    writeln!(out, "stem delta:")?;
+    writeln!(out, "{heading}")?;
     for delta in deltas.iter().take(LISTED_OWNERS) {
         writeln!(
             out,

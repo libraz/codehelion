@@ -456,16 +456,96 @@ fn comparison_text_lists_stem_deltas_after_the_ownership_delta() {
     let text = rendered_compare_text(&report);
 
     assert!(
-        text.contains("stem delta:\n  probe<> (other): 3 -> 1 body, -608 bytes\n"),
+        text.contains(
+            "stem delta, body count changed:\n  probe<> (other): 3 -> 1 body, -608 bytes\n"
+        ),
         "{text}"
     );
     let owners = text.find("ownership delta:").unwrap();
-    let stems = text.find("stem delta:").unwrap();
+    let stems = text.find("stem delta, body count changed:").unwrap();
     let assumption = text.find("assumption:").unwrap();
     assert!(owners < stems && stems < assumption, "{text}");
+    assert!(!text.contains("stem delta, same body count:"), "{text}");
 
     let none = comparison_of(&[("solo()", 4)], &[("solo()", 4)]);
-    assert!(!rendered_compare_text(&none).contains("stem delta:"));
+    assert!(!rendered_compare_text(&none).contains("stem delta"));
+}
+
+#[test]
+fn comparison_text_splits_stem_deltas_by_whether_the_body_count_changed() {
+    let report = comparison_of(
+        &[("foo(int)", 40)],
+        &[("foo(unsigned int)", 44), ("g<int>()", 8), ("g<long>()", 9)],
+    );
+    let text = rendered_compare_text(&report);
+
+    assert!(
+        text.contains(concat!(
+            "stem delta, body count changed:\n",
+            "  g<> (other): 0 -> 2 bodies, +17 bytes\n",
+            "stem delta, same body count:\n",
+            "  foo (other): 1 -> 1 body, +4 bytes\n",
+            "symbol changes:\n",
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn comparison_text_lists_only_the_same_body_count_section_when_no_count_changed() {
+    let report = comparison_of(&[("foo(int)", 40)], &[("foo(unsigned int)", 44)]);
+    let text = rendered_compare_text(&report);
+
+    assert!(
+        text.contains("stem delta, same body count:\n  foo (other): 1 -> 1 body, +4 bytes\n"),
+        "{text}"
+    );
+    assert!(!text.contains("stem delta, body count changed:"), "{text}");
+}
+
+#[test]
+fn comparison_text_caps_each_stem_section_on_its_own() {
+    let grown: Vec<String> = (0..12)
+        .flat_map(|index| {
+            [
+                format!("g{index:02}<int>()"),
+                format!("g{index:02}<long>()"),
+            ]
+        })
+        .collect();
+    let kept: Vec<String> = (0..12)
+        .flat_map(|index| {
+            [
+                format!("k{index:02}<int>()"),
+                format!("k{index:02}<long>()"),
+            ]
+        })
+        .collect();
+    let before: Vec<(&str, u64)> = kept.iter().map(|name| (name.as_str(), 10)).collect();
+    let after: Vec<(&str, u64)> = grown
+        .iter()
+        .map(|name| (name.as_str(), 10))
+        .chain(kept.iter().map(|name| (name.as_str(), 11)))
+        .collect();
+    let text = rendered_compare_text(&comparison_of(&before, &after));
+
+    let changed = text.find("stem delta, body count changed:\n").unwrap();
+    let same = text.find("stem delta, same body count:\n").unwrap();
+    assert!(changed < same, "{text}");
+    assert_eq!(text.matches("\n  2 more stems\n").count(), 2, "{text}");
+    let (changed_section, same_section) = text[changed..].split_at(same - changed);
+    assert_eq!(
+        changed_section.matches(" -> 2 bodies, +20 bytes").count(),
+        10,
+        "{text}"
+    );
+    assert!(changed_section.contains("\n  2 more stems\n"), "{text}");
+    assert_eq!(
+        same_section.matches(": 2 -> 2 bodies, +2 bytes").count(),
+        10,
+        "{text}"
+    );
+    assert!(same_section.contains("\n  2 more stems\n"), "{text}");
 }
 
 #[test]

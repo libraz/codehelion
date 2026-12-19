@@ -1405,7 +1405,7 @@ fn compare_text_orders_summaries_before_symbol_changes() {
     let order = [
         position("data segment bytes:"),
         position("ownership delta:"),
-        position("stem delta:"),
+        position("stem delta, body count changed:"),
         position("symbol changes:"),
         position("duplicate group changes:"),
         position("assumption:"),

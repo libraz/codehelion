@@ -583,7 +583,7 @@ fn check_stem_deltas(output: &str, format: &str, names: Names) {
         }
         "text" => {
             assert_eq!(
-                output.contains("stem delta:"),
+                output.contains("stem delta, same body count:"),
                 expected.is_some(),
                 "{output}"
             );
@@ -591,11 +591,13 @@ fn check_stem_deltas(output: &str, format: &str, names: Names) {
                 let noun = if bodies == 1 { "body" } else { "bodies" };
                 let line = format!("  {stem} (other): {bodies} -> {bodies} {noun}, +1 byte");
                 assert!(
-                    output.contains(&format!("stem delta:\n{line}\n")),
+                    output.contains(&format!("stem delta, same body count:\n{line}\n")),
                     "{output}"
                 );
                 let owners = output.find("ownership delta:").expect("owner deltas");
-                let stems = output.find("stem delta:").expect("stem section");
+                let stems = output
+                    .find("stem delta, same body count:")
+                    .expect("stem section");
                 let assumption = output.find("assumption:").expect("assumption");
                 assert!(owners < stems && stems < assumption, "{output}");
             }
