@@ -96,15 +96,15 @@ When the goal is a smaller artifact, start from the artifact rather than from th
 scan. Compare two builds that keep their symbol names:
 
 ```sh
-codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 120
+codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 300
 ```
 
 The compressed size of a build that keeps its names includes the name section, so
 it is not the size of the binary that ships. `--compressed-without-debug` adds a
 line measured with the debug sections removed, and that line is the one to read
 as the shipped size. On a module of several megabytes the
-four brotli runs exceed the default 30-second deadline, which is why the command
-raises `--timeout-seconds`.
+four brotli runs take a minute or two, well past the default 30-second deadline,
+which is why the command raises `--timeout-seconds`.
 
 Read `stem delta, body count changed` first. A stem listed there has more or fewer
 bodies in the artifact than before, while the source holds one copy of it, so no

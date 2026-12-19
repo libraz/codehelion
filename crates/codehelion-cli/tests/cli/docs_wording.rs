@@ -1497,7 +1497,7 @@ fn documents_capped_symbol_changes_and_caller_lines() {
 }
 
 /// The comparison the size-first workflow runs, as one line of its code block.
-const SIZE_FIRST_COMPARISON: &str = "codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 120";
+const SIZE_FIRST_COMPARISON: &str = "codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 300";
 
 #[test]
 fn the_refactoring_loop_says_how_to_start_from_the_artifact() {

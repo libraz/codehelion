@@ -65,10 +65,10 @@ codehelion artifact analyze path/to/binary
 成果物を小さくすることが目的なら、スキャンではなく成果物から始めます。シンボル名を残した 2 つのビルドを比べます。
 
 ```sh
-codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 120
+codehelion artifact compare before.wasm after.wasm --compressed brotli --compressed-without-debug --timeout-seconds 300
 ```
 
-名前を残したビルドの圧縮後サイズには名前セクションが含まれるので、出荷するバイナリの大きさとしては読めません。`--compressed-without-debug` はデバッグ用セクションを除いて測った行を足し、出荷するサイズとして読むのはその行です。数 MB のモジュールでは 4 回の brotli が既定の 30 秒の期限を超えるので、このコマンドは `--timeout-seconds` を上げています。
+名前を残したビルドの圧縮後サイズには名前セクションが含まれるので、出荷するバイナリの大きさとしては読めません。`--compressed-without-debug` はデバッグ用セクションを除いて測った行を足し、出荷するサイズとして読むのはその行です。数 MB のモジュールでは 4 回の brotli に 1〜2 分かかり、既定の 30 秒の期限を大きく超えるので、このコマンドは `--timeout-seconds` を上げています。
 
 最初に `stem delta, body count changed` を読みます。ここに並ぶ stem は、成果物上の本体の数が以前から増えたか減ったものです。ソース上の写しは 1 つなので、スキャンのどの重複グループもこの stem を名指ししません。[実体化の多重度](artifact-analysis.md#実体化の多重度)を参照してください。実体化している呼び出し箇所は、stem の名前でソースを検索して探します。
 
