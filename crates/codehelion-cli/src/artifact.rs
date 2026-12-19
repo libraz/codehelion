@@ -139,7 +139,7 @@ fn run_direct(args: &ArtifactArgs, out: &mut impl Write) -> Result<Outcome> {
         crate::scan::DatabaseUse::Recording,
         std::path::Path::new("."),
         args.db.as_deref(),
-        None,
+        args.config.as_deref(),
         false,
     )?;
     let _database_lock = crate::scan_lock::acquire(&database)?;
@@ -227,7 +227,7 @@ pub fn report(args: &ArtifactReportArgs, out: &mut impl Write) -> Result<Outcome
         crate::scan::DatabaseUse::Reading,
         std::path::Path::new("."),
         args.db.as_deref(),
-        None,
+        args.config.as_deref(),
         false,
     )?;
     let store = crate::scan::open_recorded_store(&db)?;
@@ -330,7 +330,7 @@ fn compare_direct(args: &ArtifactCompareArgs, out: &mut impl Write) -> Result<Ou
     validate_args(args)?;
     worker::set_stage("persistence setup");
     // Owner labels follow `[artifact] own` exactly as analyze reads it.
-    let config = crate::config::load(None, FilePath::new("."))?;
+    let config = crate::config::load(args.config.as_deref(), FilePath::new("."))?;
     let database = calibration_database(args)?;
     let _database_lock = database
         .as_deref()

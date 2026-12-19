@@ -177,6 +177,9 @@ pub struct ArtifactArgs {
     /// requires a matching build-variant manifest.
     #[arg(long)]
     pub debug_file: Option<PathBuf>,
+    /// Configuration file to use instead of the discovered `codehelion.toml`.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
     /// Local database path, overriding the configured location.
     #[arg(long)]
     pub db: Option<PathBuf>,
@@ -204,6 +207,9 @@ pub struct ArtifactReportArgs {
     /// Saved artifact analysis to re-render. Defaults to the latest saved analysis.
     #[arg(long)]
     pub analysis: Option<i64>,
+    /// Configuration file to use instead of the discovered `codehelion.toml`.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
     /// Local database path holding the saved analysis.
     #[arg(long)]
     pub db: Option<PathBuf>,
@@ -240,6 +246,9 @@ pub struct ArtifactCalibrationArgs {
     /// Earlier local calibration JSON report to compare without enforcing a threshold.
     #[arg(long)]
     pub baseline: Option<PathBuf>,
+    /// Configuration file to use instead of the discovered `codehelion.toml`.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
     /// Local database path holding the controlled measurements.
     #[arg(long)]
     pub db: Option<PathBuf>,
@@ -336,7 +345,10 @@ pub struct ArtifactCompareArgs {
     /// unambiguous prefix of at least 8 hex digits as the report heading prints.
     #[arg(long)]
     pub clone_group: Option<String>,
-    /// Local database path used to read the estimate and persist calibration.
+    /// Configuration file to use instead of the discovered `codehelion.toml`.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Local database path, used only when this comparison records a calibration.
     #[arg(long)]
     pub db: Option<PathBuf>,
 }

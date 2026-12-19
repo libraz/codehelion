@@ -191,6 +191,7 @@ fn calibration_request(
         compressed: Vec::new(),
         source_run,
         clone_group: clone_group.map(ToOwned::to_owned),
+        config: None,
         db: db.map(ToOwned::to_owned),
     }
 }
@@ -205,7 +206,7 @@ fn a_database_without_a_calibration_request_is_refused_by_naming_the_database() 
     .expect_err("a database alone selects no calibration");
     assert_eq!(
         error.to_string(),
-        "--db was given without --source-run and --clone-group; artifact compare uses --db only to record a calibration"
+        "--db was given without --source-run and --clone-group; artifact compare saves nothing unless it records a calibration, so there is no database to name"
     );
 }
 

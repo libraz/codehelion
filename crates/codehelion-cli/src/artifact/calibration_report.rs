@@ -98,7 +98,7 @@ fn calibration_requested(args: &ArtifactCompareArgs) -> Result<bool> {
             "--clone-group was given without --source-run; artifact compare records a calibration for that group in one scan run"
         ),
         (false, false) if args.db.is_some() => usage_bail!(
-            "--db was given without --source-run and --clone-group; artifact compare uses --db only to record a calibration"
+            "--db was given without --source-run and --clone-group; artifact compare saves nothing unless it records a calibration, so there is no database to name"
         ),
         (false, false) => Ok(false),
     }
@@ -133,7 +133,7 @@ pub(super) fn calibration_database(
             crate::scan::DatabaseUse::Recording,
             std::path::Path::new("."),
             args.db.as_deref(),
-            None,
+            args.config.as_deref(),
             false,
         )?
         .2,

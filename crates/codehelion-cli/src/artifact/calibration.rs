@@ -30,7 +30,7 @@ pub fn calibration(args: &ArtifactCalibrationArgs, out: &mut impl Write) -> Resu
         crate::scan::DatabaseUse::Reading,
         std::path::Path::new("."),
         args.db.as_deref(),
-        None,
+        args.config.as_deref(),
         false,
     )?;
     let store = crate::scan::open_recorded_store(&db)?;

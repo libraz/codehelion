@@ -128,6 +128,7 @@ fn comparison_applies_the_input_format_assertion_to_both_artifacts() {
         compressed: Vec::new(),
         source_run: None,
         clone_group: None,
+        config: None,
         db: None,
     };
     let error = compare_direct(&args, &mut Vec::new()).expect_err("format mismatch");
