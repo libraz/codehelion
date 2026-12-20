@@ -8,7 +8,7 @@ repository.workspace = true
 description = "Rust Fast-mode lexer and unit-boundary frontend for the codehelion source-audit tool."
 
 [dependencies]
-codehelion-core = { version = "0.10.0", path = "../codehelion-core" }
+codehelion-core = { version = "0.11.0", path = "../codehelion-core" }
 ra_ap_syntax = "0.0.372"
 
 [dev-dependencies]
