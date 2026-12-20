@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Process supervision, sandboxing, and server support for codehelion compiler helpers."
 
 [dependencies]

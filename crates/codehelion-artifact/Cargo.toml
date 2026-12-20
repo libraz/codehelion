@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Format-neutral artifact intermediate representation and analysis boundary for codehelion."
 
 [features]

@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Locates the analysis fixtures, and holds what has to stay true of them."
 # Test scaffolding. The fixtures are inputs to this repository's own tests and
 # mean nothing to anyone installing the tool.

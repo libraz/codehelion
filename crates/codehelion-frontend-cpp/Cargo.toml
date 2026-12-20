@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "C++ Fast-mode lexer and unit-boundary frontend for the codehelion source-audit tool."
 
 [dependencies]

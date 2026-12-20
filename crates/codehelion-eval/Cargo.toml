@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Development and CI evaluation harness and synthetic-corpus generator for codehelion."
 # Development/CI tooling: scores detection output against a labelled corpus and
 # generates the synthetic corpus. Never published to a registry.

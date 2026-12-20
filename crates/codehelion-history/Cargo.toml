@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "Reads a local git history into the commit records the codehelion seam analysis is computed from."
 
 [dependencies]
