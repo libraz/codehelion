@@ -5,7 +5,7 @@
 //! stopped answering, or stopped reading, would otherwise hold the run inside a
 //! call that cannot be given a deadline.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -118,10 +118,20 @@ fn broken_pipe() -> FrameError {
 }
 
 /// Keep the helper's standard error, bounded, on a thread.
-pub(super) fn drain_stderr(stream: std::process::ChildStderr, sink: Arc<Mutex<Diagnostics>>) {
+///
+/// The returned channel disconnects once the stream has ended and every line
+/// in it has been kept, which is how a caller knows a gone helper's last words
+/// have been read rather than still sitting in the pipe.
+pub(super) fn drain_stderr<R: Read + Send + 'static>(
+    stream: R,
+    sink: Arc<Mutex<Diagnostics>>,
+) -> Receiver<()> {
+    let (ended, end) = sync_channel(0);
     std::thread::spawn(move || {
         collect_stderr(BufReader::new(stream), &sink);
+        drop(ended);
     });
+    end
 }
 
 /// Read all of one helper stderr stream while retaining the bounded prefix of
@@ -261,6 +271,33 @@ mod tests {
         let expected = format!("{} further line(s)", overshoot + 1);
         let note = reported.last().cloned().unwrap_or_default();
         assert!(note.contains(&expected), "{note}");
+    }
+
+    /// A stream whose only line arrives after a delay, the way a helper's last
+    /// words can still be in the pipe when its death is noticed.
+    struct LateLine(Option<&'static [u8]>);
+
+    impl Read for LateLine {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let Some(line) = self.0.take() else {
+                return Ok(0);
+            };
+            std::thread::sleep(Duration::from_millis(50));
+            buffer[..line.len()].copy_from_slice(line);
+            Ok(line.len())
+        }
+    }
+
+    #[test]
+    fn the_drain_reports_its_end_only_after_the_last_line_is_kept() {
+        let sink = Arc::new(Mutex::new(Diagnostics::default()));
+        let end = drain_stderr(LateLine(Some(b"last words\n")), Arc::clone(&sink));
+
+        assert!(matches!(
+            end.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        assert_eq!(sink.lock().unwrap().take(), vec!["last words".to_string()]);
     }
 
     /// A stream that accepts nothing, the way a pipe behaves once the peer at

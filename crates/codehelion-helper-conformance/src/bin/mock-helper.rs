@@ -20,9 +20,10 @@
 //! mock-helper deaf-after-setup  # establishes the run, then hangs on analysis
 //! mock-helper deaf-on-poison    # hangs only for a unit named `poison`
 //! mock-helper noisy-deafness    # says what it is doing, then hangs on analysis
-//! mock-helper unbuildable       # says on stderr why a unit has no build information
+//! mock-helper unbuildable       # says on stderr alone why a unit has no build information
+//! mock-helper explains-unbuildable # says it in the answer, as real helpers do
 //! mock-helper declines-analysis # answers every analysis with a failure
-//! mock-helper bounded           # refuses units outside the declared read boundary
+//! mock-helper bounded           # refuses units outside the read boundary, saying why in the answer
 //! mock-helper oversized-answer  # answers with an IR over the frame ceiling
 //! mock-helper dies              # exits mid-handshake
 //! mock-helper noisy-death       # complains on stderr, then exits
@@ -160,34 +161,33 @@ fn main() {
                     message: "this mock will not handle an analysis request".into(),
                 })
             }
-            RequestBody::Analyze(analyze) if behaviour == "unbuildable" => {
+            RequestBody::Analyze(analyze)
+                if matches!(behaviour.as_str(), "unbuildable" | "explains-unbuildable") =>
+            {
                 // The shape of a real refusal: the reason is a name a report
                 // can count, and why this unit earned it is a sentence only
                 // the helper is in a position to write.
-                eprintln!(
+                let why = format!(
                     "no compilation command covers {}: it is compiled by nothing in the database",
                     analyze.unit.file
                 );
                 ResponseBody::Unavailable {
                     unit: analyze.unit,
                     reason: Unavailability::NoBuildInformation,
-                    // Left on standard error alone on purpose: this mock is
-                    // how the fallback for a helper that puts nothing in its
-                    // answers stays exercised.
-                    diagnostics: Vec::new(),
+                    diagnostics: told(why, behaviour == "explains-unbuildable"),
                 }
             }
             RequestBody::Analyze(analyze) if behaviour == "bounded" => {
                 match &analyze.read_boundary {
                     Some(boundary) if !analyze.unit.file.starts_with(boundary.as_str()) => {
-                        eprintln!(
+                        let why = format!(
                             "{} resolves outside the declared read boundary {boundary}",
                             analyze.unit.file
                         );
                         ResponseBody::Unavailable {
                             unit: analyze.unit,
                             reason: Unavailability::NotSupported,
-                            diagnostics: Vec::new(),
+                            diagnostics: told(why, true),
                         }
                     }
                     _ => ResponseBody::Analyzed(Box::new(analyzed(analyze.unit))),
@@ -264,6 +264,21 @@ fn main() {
         if sent.is_err() || shutting_down {
             return;
         }
+    }
+}
+
+/// Say `why` in the answer as the real helpers do, or on standard error alone
+/// as an older helper does, and return what the answer carries.
+///
+/// A sentence put in the answer is printed too, worded apart, so a test can
+/// tell which of the two copies reached it.
+fn told(why: String, in_the_answer: bool) -> Vec<String> {
+    if in_the_answer {
+        eprintln!("printed: {why}");
+        vec![why]
+    } else {
+        eprintln!("{why}");
+        Vec::new()
     }
 }
 

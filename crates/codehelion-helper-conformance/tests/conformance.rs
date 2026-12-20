@@ -665,16 +665,15 @@ fn a_refused_unit_does_not_cost_a_restart_and_the_rest_go_on() {
 /// Both a helper that declines a unit and one that never answers have one.
 #[test]
 fn a_refused_unit_and_a_timed_out_unit_both_arrive_with_a_sentence() {
-    let mut supervisor = supervisor("unbuildable", 3);
+    let mut supervisor = supervisor("explains-unbuildable", 3);
     assert_eq!(
         supervisor.analyze(&unit("src/uncovered.cc"), &[Capability::Types]),
         Analysis::Missing(Unavailability::NoBuildInformation)
     );
-    let said = supervisor.take_diagnostics();
-    assert!(
-        said.iter()
-            .any(|line| line.contains("no compilation command covers src/uncovered.cc")),
-        "what the helper said about the refusal was dropped: {said:?}"
+    assert_eq!(
+        supervisor.take_diagnostics(),
+        vec![uncovered("src/uncovered.cc")],
+        "what the helper said about the refusal did not come from its answer"
     );
     supervisor.shutdown();
 
@@ -698,34 +697,77 @@ fn a_refused_unit_and_a_timed_out_unit_both_arrive_with_a_sentence() {
 
 /// A helper that answered one unit and refused the next must not have the
 /// first unit's silence read as the second's explanation, or the other way
-/// round.
+/// round. The mock also prints each sentence, worded apart, and that late copy
+/// must not leak into either unit.
 #[test]
 fn what_was_said_about_one_unit_is_not_reported_against_another() {
-    let mut supervisor = supervisor("unbuildable", 3);
+    let mut supervisor = supervisor("explains-unbuildable", 3);
     assert!(matches!(
         supervisor.analyze(&unit("src/first.cc"), &[Capability::Types]),
         Analysis::Missing(Unavailability::NoBuildInformation)
     ));
-    assert!(
-        supervisor
-            .take_diagnostics()
-            .iter()
-            .any(|line| line.contains("src/first.cc"))
+    assert_eq!(
+        supervisor.take_diagnostics(),
+        vec![uncovered("src/first.cc")]
     );
     assert!(matches!(
         supervisor.analyze(&unit("src/second.cc"), &[Capability::Types]),
         Analysis::Missing(Unavailability::NoBuildInformation)
     ));
-    let said = supervisor.take_diagnostics();
-    assert!(
-        said.iter().any(|line| line.contains("src/second.cc")),
-        "{said:?}"
-    );
-    assert!(
-        !said.iter().any(|line| line.contains("src/first.cc")),
-        "one unit's explanation was reported against the next: {said:?}"
+    assert_eq!(
+        supervisor.take_diagnostics(),
+        vec![uncovered("src/second.cc")],
+        "one unit's explanation was reported against the next"
     );
     supervisor.shutdown();
+}
+
+/// Further units the stderr fallback test may ask while it waits for what was
+/// already printed to be read. Each exchange gives the drain a turn, so a count
+/// bounds the wait without a clock.
+const FALLBACK_FURTHER_UNITS: usize = 1000;
+
+/// A helper that says why only on standard error is still heard, but that
+/// stream has no order against the answers, so a sentence may be reported with
+/// a later unit. What holds is that each is reported, once, and never before
+/// its unit was asked about.
+#[test]
+fn what_a_helper_says_only_on_standard_error_is_heard_once_and_never_early() {
+    let first = ["src/a.cc", "src/b.cc", "src/c.cc", "src/d.cc"];
+    let further = (0..FALLBACK_FURTHER_UNITS).map(|index| format!("src/further-{index}.cc"));
+    let all_heard =
+        |reported: &[String]| first.iter().all(|file| reported.contains(&uncovered(file)));
+    let mut supervisor = supervisor("unbuildable", 3);
+    let mut asked: Vec<String> = Vec::new();
+    let mut reported: Vec<String> = Vec::new();
+    for file in first.iter().map(ToString::to_string).chain(further) {
+        if all_heard(&reported) {
+            break;
+        }
+        assert_eq!(
+            supervisor.analyze(&unit(&file), &[Capability::Types]),
+            Analysis::Missing(Unavailability::NoBuildInformation)
+        );
+        asked.push(file);
+        for line in supervisor.take_diagnostics() {
+            assert!(
+                asked.iter().any(|named| line == uncovered(named)),
+                "reported before its unit was asked, or about no unit: {line}"
+            );
+            assert!(!reported.contains(&line), "reported twice: {line}");
+            reported.push(line);
+        }
+    }
+    assert!(
+        all_heard(&reported),
+        "not heard after {FALLBACK_FURTHER_UNITS} further units: {reported:?}"
+    );
+    supervisor.shutdown();
+}
+
+/// What the refusing mocks say about a unit no compilation command covers.
+fn uncovered(file: &str) -> String {
+    format!("no compilation command covers {file}: it is compiled by nothing in the database")
 }
 
 /// An answer too large for one frame is this unit's unavailability, and the
@@ -770,11 +812,9 @@ fn a_unit_outside_the_declared_read_boundary_is_refused_by_the_helper() {
         ),
         Analysis::Missing(Unavailability::NotSupported)
     );
-    let said = supervisor.take_diagnostics();
-    assert!(
-        said.iter()
-            .any(|line| line.contains("outside the declared read boundary")),
-        "{said:?}"
+    assert_eq!(
+        supervisor.take_diagnostics(),
+        vec!["/elsewhere/outside.rs resolves outside the declared read boundary /repo".to_owned()]
     );
     supervisor.shutdown();
 }

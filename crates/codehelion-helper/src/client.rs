@@ -28,7 +28,7 @@ mod locate;
 mod supervisor;
 
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -82,6 +82,8 @@ pub struct Helper {
     requests: SyncSender<Outgoing>,
     responses: Receiver<Result<Response, FrameError>>,
     stderr: Arc<Mutex<Diagnostics>>,
+    /// Disconnects once everything the helper wrote to standard error is kept.
+    stderr_ended: Receiver<()>,
     identity: HelperIdentity,
     protocol_version: u32,
     timeout: Duration,
@@ -148,9 +150,11 @@ impl Helper {
             });
         };
         let stderr = Arc::new(Mutex::new(Diagnostics::default()));
-        if let Some(stream) = child.take_stderr() {
-            drain_stderr(stream, Arc::clone(&stderr));
-        }
+        // No stream means nothing to wait for: that sender goes at once.
+        let stderr_ended = child.take_stderr().map_or_else(
+            || sync_channel(0).1,
+            |stream| drain_stderr(stream, Arc::clone(&stderr)),
+        );
         let responses = read_responses(child.take_stdout());
         let requests = write_requests(stdin);
 
@@ -159,6 +163,7 @@ impl Helper {
             requests,
             responses,
             stderr,
+            stderr_ended,
             identity: unknown_identity(),
             // The handshake uses the one protocol revision this build speaks.
             protocol_version: PROTOCOL_VERSION,
@@ -479,6 +484,7 @@ impl Helper {
         match outcome {
             Err(HelperError::TimedOut { .. }) => {
                 self.child.reap_within(Duration::ZERO);
+                self.await_stderr_end();
                 Err(HelperError::TimedOut { timeout })
             }
             outcome => outcome,
@@ -555,26 +561,46 @@ impl Helper {
                 self.poisoned_after_timeout = true;
                 Err(HelperError::TimedOut { timeout })
             }
-            Err(RecvTimeoutError::Disconnected) => Err(HelperError::Died {
-                stderr: self.diagnostics(),
-            }),
+            Err(RecvTimeoutError::Disconnected) => {
+                self.await_stderr_end();
+                Err(HelperError::Died {
+                    stderr: self.diagnostics(),
+                })
+            }
         }
     }
 
     /// Turn a frame failure into the more useful of the two explanations.
     ///
-    /// A helper that dies mid-message shows up first as a broken pipe, which
-    /// says nothing. What it printed before it went usually says everything, so
-    /// a stream failure against a process that has already exited is reported
-    /// as the death it was.
+    /// A helper that dies mid-message shows up first as a broken pipe or a
+    /// frame cut short, which says nothing. What it printed before it went
+    /// usually says everything, so either one waits for that stream to end too,
+    /// and against a process that has exited is reported as the death it was.
     fn explain(&mut self, error: FrameError) -> HelperError {
-        if matches!(error, FrameError::Io(_)) && self.child.has_exited() {
+        if !matches!(error, FrameError::Io(_) | FrameError::Truncated) {
+            return HelperError::Frame(error);
+        }
+        self.await_stderr_end();
+        if self.child.has_exited() {
             HelperError::Died {
                 stderr: self.diagnostics(),
             }
         } else {
             HelperError::Frame(error)
         }
+    }
+
+    /// Wait, within the shutdown grace, for the drain to reach the end of a
+    /// gone helper's standard error.
+    ///
+    /// The drain runs on its own thread, so the moment a death or a kill is
+    /// noticed what the helper wrote last may still be in the pipe. The stream
+    /// ends with the process; a descendant still holding it open costs the
+    /// grace and no more.
+    fn await_stderr_end(&self) {
+        let _ = self
+            .stderr_ended
+            .recv_timeout(self.timeout.min(SHUTDOWN_ACK_TIMEOUT));
     }
 }
 
@@ -589,10 +615,58 @@ impl Drop for Helper {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
     use crate::sandbox::SandboxError;
+
+    /// What a helper printed just before it went is part of its death, even
+    /// when the drain has not read it by the time the death is noticed.
+    #[cfg(unix)]
+    #[test]
+    fn a_death_noticed_before_the_last_words_are_read_still_carries_them() {
+        let error = Helper::start_with(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                "exec 1>&-; sleep 0.05; echo the toolchain is gone >&2",
+            ],
+            DEFAULT_TIMEOUT,
+        )
+        .expect_err("it closes its output without answering");
+        let HelperError::Died { stderr } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            stderr
+                .iter()
+                .any(|line| line.contains("the toolchain is gone")),
+            "{stderr:?}"
+        );
+    }
+
+    /// A frame cut short is a helper going as surely as a closed stream, and
+    /// what was printed after the cut still belongs to the explanation.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_cut_short_waits_for_what_was_printed_after_the_cut() {
+        let error = Helper::start_with(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                "printf '\\000\\000'; (sleep 0.1; echo cut mid-frame >&2) >/dev/null & sleep 0.05",
+            ],
+            DEFAULT_TIMEOUT,
+        )
+        .expect_err("it writes part of a frame and exits");
+        let HelperError::Died { stderr } = &error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            stderr.iter().any(|line| line.contains("cut mid-frame")),
+            "{stderr:?}"
+        );
+    }
 
     #[cfg(not(target_os = "linux"))]
     #[test]
