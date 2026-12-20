@@ -122,6 +122,19 @@ impl ValidatedArguments {
         &self.0
     }
 
+    /// The arguments handed to libclang: these, after the helper's own
+    /// built-in header directory when it has one. The clang driver resolves
+    /// its own, so the arguments it runs with stay [`Self::as_slice`].
+    pub(crate) fn for_libclang(&self, resource_dir: Option<&Path>) -> Vec<String> {
+        let mut arguments = Vec::with_capacity(self.0.len() + 2);
+        if let Some(directory) = resource_dir {
+            arguments.push("-resource-dir".to_owned());
+            arguments.push(directory.to_string_lossy().into_owned());
+        }
+        arguments.extend_from_slice(&self.0);
+        arguments
+    }
+
     /// Whether every direct source-file read stays below `boundary`.
     ///
     /// Only options that make Clang open a named file are checked here. Include

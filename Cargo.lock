@@ -531,6 +531,7 @@ name = "codehelion-backend-clang"
 version = "0.10.0"
 dependencies = [
  "clang",
+ "clang-sys",
  "codehelion-fixtures",
  "codehelion-helper",
  "codehelion-helper-protocol",

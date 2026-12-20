@@ -38,9 +38,10 @@
 mod analysis;
 mod cfg_dump;
 mod database;
+mod resource_dir;
 mod types;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use codehelion_helper::PROTOCOL_VERSION;
@@ -120,8 +121,12 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    // The loader keeps the library per thread, and this is the thread that loaded it.
+    let resource_dir = clang_sys::get_library()
+        .and_then(|library| resource_dir::resource_dir(library.path(), &clang::get_version()));
     let mut backend = ClangBackend {
         clang: &clang,
+        resource_dir,
         cfg_available: cfg_dump::available(),
         databases: Databases::default(),
     };
@@ -141,6 +146,9 @@ fn main() -> std::process::ExitCode {
 /// The compiler this process answers with.
 struct ClangBackend<'c> {
     clang: &'c clang::Clang,
+    /// Clang's built-in headers beside the loaded library, named to libclang
+    /// rather than left to a default it may resolve against the build directory.
+    resource_dir: Option<PathBuf>,
     cfg_available: bool,
     /// The compilation databases this process has already read, kept for
     /// as long as it lives: every unit of one project is governed by the same
@@ -247,6 +255,7 @@ impl Backend for ClangBackend<'_> {
         };
         match analysis::analyze(
             clang,
+            self.resource_dir.as_deref(),
             &request.unit,
             database,
             request.compile_command.as_ref(),

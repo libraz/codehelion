@@ -745,3 +745,62 @@ fn the_indexed_lookup_selects_what_a_scan_of_every_entry_would() {
         assert_eq!(found, expected, "{named}");
     }
 }
+
+/// The built-in header directory reaches libclang only: the validated
+/// arguments, which the clang driver also runs with, never carry it.
+#[test]
+fn only_the_arguments_handed_to_libclang_carry_the_resource_dir() {
+    let entry = RecordedCommand {
+        file: "src/a.cpp".to_string(),
+        directory: Some("/work/build".to_string()),
+        arguments: Some(
+            ["clang++", "-std=c++17", "-c", "src/a.cpp"]
+                .map(str::to_string)
+                .to_vec(),
+        ),
+        command: None,
+    }
+    .entry()
+    .expect("the entry carries a command");
+    let arguments = entry
+        .arguments()
+        .expect("ordinary compilation arguments are safe");
+
+    assert_eq!(
+        arguments.for_libclang(Some(Path::new("/usr/lib/clang/21"))),
+        [
+            "-resource-dir",
+            "/usr/lib/clang/21",
+            "-working-directory=/work/build",
+            "-std=c++17",
+        ]
+    );
+    assert_eq!(arguments.for_libclang(None), arguments.as_slice());
+}
+
+/// A recorded command cannot choose the built-in headers, in either spelling;
+/// only the helper names them, from its own library.
+#[test]
+fn a_recorded_resource_dir_is_refused() {
+    for words in [
+        &["clang++", "-resource-dir", "/x", "-c", "src/a.cpp"][..],
+        &["clang++", "-resource-dir=/x", "-c", "src/a.cpp"][..],
+    ] {
+        let entry = RecordedCommand {
+            file: "src/a.cpp".to_string(),
+            directory: Some("/work/build".to_string()),
+            arguments: Some(words.iter().map(ToString::to_string).collect()),
+            command: None,
+        }
+        .entry()
+        .expect("entry is retained so analysis can report unavailable");
+        let refusal = entry
+            .arguments()
+            .err()
+            .expect("a recorded resource dir is not accepted");
+        assert!(
+            refusal.starts_with("compiler argument is not allowed: -resource-dir"),
+            "{refusal}"
+        );
+    }
+}

@@ -74,6 +74,7 @@ pub(crate) enum Outcome {
 /// Read `unit` and report what Clang knows about the file it names.
 pub(crate) fn analyze(
     clang: &Clang,
+    resource_dir: Option<&Path>,
     unit: &UnitRef,
     database: &Database,
     selector: Option<&CompileCommandSelector>,
@@ -119,7 +120,7 @@ pub(crate) fn analyze(
         return Outcome::Unavailable(Unavailability::NoBuildInformation);
     }
     let index = Index::new(clang, false, false);
-    let parsed = match compiled(&index, &entry.file, arguments.as_slice()) {
+    let parsed = match compiled(&index, &entry.file, &arguments.for_libclang(resource_dir)) {
         Ok(parsed) => parsed,
         Err(why) => {
             // The compiler was handed a recorded command and did not finish
